@@ -8,10 +8,5 @@ use omnia_test::contract::document;
 omnia_sdk::command::export!(scenario);
 
 async fn scenario() {
-    futures::join!(
-        document::insert_exists(),
-        document::portable_query(),
-        document::filter_limits(),
-        document::optional_query(),
-    );
+    document::all().await;
 }

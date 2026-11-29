@@ -9,15 +9,17 @@ use omnia_nats::{Client, ConnectOptions};
 use support::Captured;
 
 // Each address names a server nothing answers, so a client that dialled would
-// print it as it failed there instead. async-nats reads the list as one
-// address, whose path holds the second server's password.
+// print it as it failed there instead. async-nats reads a list of servers as
+// one address, so the lists put the password in its path, and before the only
+// scheme in it.
 #[tokio::test]
 async fn address_credentials() {
     const SECRET: &str = "omniaNatsSecret42";
     let captured = Captured::install();
     let single = format!("nats://omnia:{SECRET}@127.0.0.1:1");
-    let listed = format!("nats://127.0.0.1,nats://omnia:{SECRET}@127.0.0.1:1");
-    for address in [single, listed] {
+    let in_path = format!("nats://127.0.0.1,nats://omnia:{SECRET}@127.0.0.1:1");
+    let before_scheme = format!("omnia:{SECRET}@127.0.0.1:1,nats://127.0.0.1:1");
+    for address in [single, in_path, before_scheme] {
         let options =
             ConnectOptions::load_from(|name| (name == "NATS_ADDR").then(|| address.clone()))
                 .expect("the options load");

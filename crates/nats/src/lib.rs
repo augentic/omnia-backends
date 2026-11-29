@@ -79,11 +79,10 @@ impl Connect for Client {
 }
 
 // async-nats never signs in with an address's user information, and prints
-// the address whole as it dials. It reads a list of servers as one address,
-// so a later server's user information can land in the path rather than the
-// user name. Anything the printed form would cut is refused.
+// the address whole as it dials, wherever in a list of servers that
+// information sits. A NATS address needs an `@` for nothing else.
 fn carries_credentials(address: &str) -> bool {
-    without_user_info(address) != address
+    address.contains('@')
 }
 
 /// Connection options for the NATS backend.
@@ -133,12 +132,14 @@ impl fmt::Debug for ConnectOptions {
     }
 }
 
-// The address without what lies between its scheme and its last `@`, where a
-// URL's user information ends. The span prints it before anything parses it,
-// so a malformed address is cut the same way.
+// The address without everything up to its last `@`, where a URL's user
+// information ends, keeping a scheme that comes before any `@`. The span
+// prints it before the address is checked, so a list of servers is cut the
+// same way, whichever of them carries user information.
 fn without_user_info(address: &str) -> Cow<'_, str> {
-    let start = address.find("://").map_or(0, |scheme| scheme + 3);
-    address[start..].rfind('@').map_or(Cow::Borrowed(address), |at| {
-        Cow::Owned(format!("{}{}", &address[..start], &address[start + at + 1..]))
-    })
+    let (Some(first), Some(last)) = (address.find('@'), address.rfind('@')) else {
+        return Cow::Borrowed(address);
+    };
+    let start = address.find("://").filter(|&scheme| scheme < first).map_or(0, |scheme| scheme + 3);
+    Cow::Owned(format!("{}{}", &address[..start], &address[last + 1..]))
 }

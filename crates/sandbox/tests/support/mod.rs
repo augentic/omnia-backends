@@ -3,7 +3,7 @@
 //!
 //! - a connected [`Sandbox`] over `/bin/sh`
 //! - a workspace lent open, a session around it, and a script run inside it
-//! - the egress proxy a session's process is pointed at
+//! - the egress proxy a session's process is pointed at, with its secret
 //! - the liveness probes a process-death row ends on
 //! - the log events a row reads back
 
@@ -18,6 +18,7 @@ use std::process::Output;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64ct::{Base64, Encoding as _};
 use omnia_sandbox::{Child, Command, Denied, Grant, Lend, Options, Sandbox, Session};
 
 /// How long a process may take to be gone once its death was set in motion.
@@ -128,15 +129,44 @@ pub async fn run(session: &Session, script: &str) -> Output {
 
 /// The egress proxy `session`'s process is pointed at, read from inside,
 /// with the process that keeps it serving.
-pub async fn proxy_of(session: &Session) -> (SocketAddr, Child) {
+pub async fn proxy_of(session: &Session) -> (Proxy, Child) {
     let script = "echo \"ready $HTTPS_PROXY\" >&2; exec sleep 600";
     let mut child = spawn_sh(session, script, Some("ready "));
     let url = child.ready().await.expect("the proxy is in the environment");
-    let address = url
-        .strip_prefix("http://")
-        .and_then(|address| address.parse().ok())
-        .unwrap_or_else(|| panic!("a proxy URL, not {url:?}"));
-    (address, child)
+    (Proxy::parse(&url), child)
+}
+
+/// A session's egress proxy as the proxy variables name it.
+#[derive(Debug, Clone)]
+pub struct Proxy {
+    /// Where the proxy listens.
+    pub address: SocketAddr,
+    /// The user name the URL presents beside the secret.
+    pub user: String,
+    /// The secret the proxy demands, the URL's password.
+    pub secret: String,
+}
+
+impl Proxy {
+    /// The proxy `url` names, `http://<user>:<secret>@<address>`.
+    pub fn parse(url: &str) -> Self {
+        let parsed = url.strip_prefix("http://").and_then(|rest| {
+            let (userinfo, address) = rest.rsplit_once('@')?;
+            let (user, secret) = userinfo.split_once(':')?;
+            Some(Self {
+                address: address.parse().ok()?,
+                user: user.to_owned(),
+                secret: secret.to_owned(),
+            })
+        });
+        parsed.unwrap_or_else(|| panic!("a proxy URL carrying a secret, not {url:?}"))
+    }
+
+    /// The `Proxy-Authorization` value presenting the user and the secret.
+    pub fn authorization(&self) -> String {
+        let credential = format!("{}:{}", self.user, self.secret);
+        format!("Basic {}", Base64::encode_string(credential.as_bytes()))
+    }
 }
 
 /// What a process wrote, trimmed.

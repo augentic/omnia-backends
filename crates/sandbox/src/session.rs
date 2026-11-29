@@ -62,7 +62,7 @@ impl Session {
         // what the grant opens
         let read = sandbox.read_roots(&grant.read).await?;
         let proxy = Proxy::bind(&grant.egress).await?;
-        let env = sandbox.environment(&scratch, proxy.address(), &grant.env)?;
+        let env = sandbox.environment(&scratch, &proxy.url(), &grant.env)?;
 
         Ok(Self(Arc::new(Inner {
             access,

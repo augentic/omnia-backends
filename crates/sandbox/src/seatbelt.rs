@@ -56,9 +56,11 @@ const DEVICES: &str = "
 (allow file-read-metadata (literal \"/dev\"))
 ";
 
-// A session's loopback alone: the egress proxy and the callback endpoint are
-// there, and a workspace's own tests serve and connect there. No unix socket
-// is reachable, so no name resolves inside. Every way out goes through the
+// Loopback whole: a workspace's own tests serve and connect there on ports
+// the system picks, so it cannot be narrowed to one session's. Every
+// session's egress proxy and the callback endpoint are there too, which is
+// why each proxy demands its own session's secret. No unix socket is
+// reachable, so no name resolves inside. Every way out goes through the
 // proxy by name. A bounded process gets none of it, since the base policy
 // opens no network.
 const NETWORK: &str = "

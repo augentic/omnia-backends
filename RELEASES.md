@@ -115,6 +115,21 @@ Pairs with omnia 0.39.x.
   inside a session now fails there, Python 3.14's default process pool
   among them
   ([#211](https://github.com/augentic/omnia-backends/issues/211)).
+- `omnia-sandbox`'s egress proxy admits only its own session's programs.
+  Each proxy demands a secret minted with it, carried as the password of
+  the URL in the proxy variables, and answers any other caller with `407`.
+  On macOS, every release from 0.31.0 to 0.32.1 let one session's programs
+  tunnel through another session's proxy, to hosts only that session's
+  grant listed. A program that ignores a proxy URL's credentials is now
+  refused
+  ([#213](https://github.com/augentic/omnia-backends/issues/213)).
+- `omnia-cursor`'s relay admits only the `cursor-sdk-bridge` processes it
+  serves. Each is given a secret of its own as the first path segment of
+  its `CURSOR_BACKEND_URL`, revoked when the process exits, and any other
+  call is answered `403`. Every release from 0.31.0 to 0.32.1 forwarded a
+  call from any process that could reach loopback to Cursor's servers,
+  another backend's model session among them
+  ([#213](https://github.com/augentic/omnia-backends/issues/213)).
 
 ---
 

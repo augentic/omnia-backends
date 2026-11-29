@@ -1,16 +1,18 @@
 //! The relay the bridge's API goes through: a worker is pointed at it in
-//! place of the host's `CURSOR_BACKEND_URL`, and what it is sent reaches the
-//! backend the client was configured with — path and query kept,
-//! connection-specific headers dropped, bodies streamed both ways, an
-//! unreachable backend `502`.
-//! The relay's address is read back from the fake bridge's `CreateAgent`
-//! record, as the only place the client tells it.
+//! place of the host's `CURSOR_BACKEND_URL`, under a secret of its own, and
+//! what it is sent reaches the backend the client was configured with — path
+//! and query kept, the secret stripped, connection-specific headers dropped,
+//! bodies streamed both ways, an unreachable backend `502`. A call without a
+//! live worker's secret is `403`.
+//! The relay's URL is read back from the fake bridge's `CreateAgent` record,
+//! as the only place the client tells it, while the worker is held at its
+//! `Send` so the secret stays live.
 
 mod support;
 
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::header::{CONNECTION, HOST, PROXY_AUTHORIZATION, TE};
@@ -25,10 +27,11 @@ use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use omnia::Connect as _;
 use omnia_cursor::{Client, ConnectOptions};
-use support::fake_bridge::{self, Config, History as _, Rpc, Spawnable};
-use support::harness::{await_gone, connect, options, run_guest};
+use support::fake_bridge::{self, Config, Fault, History as _, Point, Rpc, Spawnable};
+use support::harness::{GONE, await_gone, connect, options, run_guest};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type Body = BoxBody<Bytes, BoxError>;
@@ -46,12 +49,13 @@ async fn bridge_backend_url() {
     // SAFETY: nextest runs one test per process, and the variable is set
     // before the test spawns any thread of its own.
     unsafe { std::env::set_var("CURSOR_BACKEND_URL", "http://backend.invalid") };
-    let fake = Spawnable::new(&Config::echo());
     let upstream = Upstream::serve().await;
-    let (_client, relay) = relay_of(&fake, &upstream.url).await;
+    let held = relay_of(&upstream.url).await;
 
+    let relay = &held.relay;
     assert!(relay.starts_with("http://[::1]:"), "the relay is on the IPv6 loopback: {relay}");
     assert_ne!(relay, "http://backend.invalid");
+    held.finish().await;
 }
 
 // `CURSOR_BACKEND_URL` is the client's to set, so a worker grant naming it
@@ -94,13 +98,12 @@ async fn invalid_backend_url() {
 // not, and the backend's `Connection` is not handed back.
 #[tokio::test]
 async fn path_query_and_headers() {
-    let fake = Spawnable::new(&Config::echo());
     let upstream = Upstream::serve().await;
-    let (_client, relay) = relay_of(&fake, &upstream.url).await;
+    let held = relay_of(&upstream.url).await;
 
     let request = Request::builder()
         .method(Method::GET)
-        .uri(format!("{relay}/a/b?x=1&y=two"))
+        .uri(format!("{}/a/b?x=1&y=two", held.relay))
         .header("x-kept", "yes")
         .header(CONNECTION, "x-session")
         .header("x-session", "1")
@@ -122,20 +125,20 @@ async fn path_query_and_headers() {
     for dropped in ["x-session", "connection", "proxy-authorization", "te"] {
         assert_eq!(seen[0].header(dropped), None, "{dropped}: {:?}", seen[0].headers);
     }
+    held.finish().await;
 }
 
 // A request body reaches the backend chunk by chunk, each before the next
 // is sent: the bug class the relay sidesteps is a body held until it ends.
 #[tokio::test]
 async fn request_streams() {
-    let fake = Spawnable::new(&Config::echo());
     let upstream = Upstream::serve().await;
-    let (_client, relay) = relay_of(&fake, &upstream.url).await;
+    let held = relay_of(&upstream.url).await;
 
     let (mut sender, channel) = Channel::<Bytes, BoxError>::new(1);
     let request = Request::builder()
         .method(Method::POST)
-        .uri(format!("{relay}/echo"))
+        .uri(format!("{}/echo", held.relay))
         .body(channel.boxed())
         .expect("a request");
     let responding = tokio::spawn(http().request(request));
@@ -151,18 +154,18 @@ async fn request_streams() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = response.into_body().collect().await.expect("a body").to_bytes();
     assert_eq!(body, "onetwo");
+    held.finish().await;
 }
 
 // A response body comes back frame by frame: the first arrives while the
 // backend still holds the second.
 #[tokio::test]
 async fn response_streams() {
-    let fake = Spawnable::new(&Config::echo());
     let upstream = Upstream::serve().await;
-    let (_client, relay) = relay_of(&fake, &upstream.url).await;
+    let held = relay_of(&upstream.url).await;
 
     let request = Request::builder()
-        .uri(format!("{relay}/stream-response"))
+        .uri(format!("{}/stream-response", held.relay))
         .body(empty())
         .expect("a request");
     let response = http().request(request).await.expect("the relay answers");
@@ -173,43 +176,132 @@ async fn response_streams() {
     upstream.release();
     assert_eq!(next_data(&mut body).await, Some(Bytes::from_static(b"second")));
     assert_eq!(next_data(&mut body).await, None);
+    held.finish().await;
 }
 
 // A backend nothing listens at is answered `502`, naming it.
 #[tokio::test]
 async fn upstream_unreachable() {
-    let fake = Spawnable::new(&Config::echo());
     let closed = {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a loopback port");
         format!("http://{}", listener.local_addr().expect("an address"))
     };
-    let (_client, relay) = relay_of(&fake, &closed).await;
+    let held = relay_of(&closed).await;
 
-    let request = Request::builder().uri(format!("{relay}/x")).body(empty()).expect("a request");
+    let request =
+        Request::builder().uri(format!("{}/x", held.relay)).body(empty()).expect("a request");
     let response = http().request(request).await.expect("the relay answers");
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = response.into_body().collect().await.expect("a body").to_bytes();
     let body = String::from_utf8_lossy(&body);
     assert!(body.contains(&closed), "{body}");
+    held.finish().await;
+}
+
+// --- Secrets ---
+
+// The relay listens on loopback, where every session reaches it: a call
+// that does not open with a live worker's secret goes no further.
+#[tokio::test]
+async fn no_secret() {
+    let upstream = Upstream::serve().await;
+    let held = relay_of(&upstream.url).await;
+    let (base, _) = held.relay.rsplit_once('/').expect("the secret is the URL's path");
+
+    for path in ["/a/b", "/", "/v1/models", "/not-the-secret/a/b"] {
+        let request =
+            Request::builder().uri(format!("{base}{path}")).body(empty()).expect("a request");
+        let response = http().request(request).await.expect("the relay answers");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+
+    // a body in flight when the call is refused must be drained, or the reply is a tcp reset
+    let padded = Full::new(Bytes::from("x".repeat(1 << 20))).map_err(Into::into).boxed();
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(format!("{base}/echo"))
+        .body(padded)
+        .expect("a request");
+    let response = http().request(request).await.expect("the relay answers");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = response.into_body().collect().await.expect("the refusal's body").to_bytes();
+    assert!(String::from_utf8_lossy(&body).contains("secret"), "{body:?}");
+
+    assert!(upstream.seen().is_empty(), "a refused call was forwarded: {:?}", upstream.seen());
+    held.finish().await;
+}
+
+// A worker's secret is revoked a beat after the client sees its process
+// exit, while the relay itself serves on.
+#[tokio::test]
+async fn secret_after_exit() {
+    let upstream = Upstream::serve().await;
+    let held = relay_of(&upstream.url).await;
+    let url = format!("{}/x", held.relay);
+    let _client = held.finish().await;
+
+    let deadline = Instant::now() + GONE;
+    loop {
+        let request = Request::builder().uri(&url).body(empty()).expect("a request");
+        let response = http().request(request).await.expect("the relay answers");
+        if response.status() == StatusCode::FORBIDDEN {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the secret still admits: {}", response.status());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 // --- Support ---
 
-// A client over `backend_url` with one completion run, so a worker was told
-// the relay; the client is returned since the relay lives with it.
-async fn relay_of(fake: &Spawnable, backend_url: &str) -> (Client, String) {
+// A client over `backend_url` with one worker held at its `Send`, so the
+// relay URL it was told carries a live secret. The held `Send` counts
+// against the inactivity window, so the window is widened past what a row
+// takes.
+async fn relay_of(backend_url: &str) -> Held {
+    let fake = Spawnable::new(&Config::echo().fault(Fault::Park(Point::Send)));
     let client = connect(ConnectOptions {
         backend_url: backend_url.to_owned(),
+        inactivity_secs: 30,
         ..options(1)
     })
     .await;
-    run_guest(test_programs::MODEL_ECHO_TEXT, &[], &client).await;
-    await_gone(fake).await;
+    let guest = {
+        let client = client.clone();
+        tokio::spawn(async move { run_guest(test_programs::MODEL_ECHO_TEXT, &[], &client).await })
+    };
+    fake.await_parked(Point::Send, 1).await;
 
     let log = fake.log();
     let created = log.saw(Rpc::CreateAgent);
     assert_eq!(created.len(), 1, "one worker was told the relay: {}", log.summary());
-    (client, created[0].text("backendUrl").to_owned())
+    let relay = created[0].text("backendUrl").to_owned();
+    Held {
+        fake,
+        client,
+        guest,
+        relay,
+    }
+}
+
+// One worker held at its `Send`, the client it runs under, and the relay
+// URL it was told.
+struct Held {
+    fake: Spawnable,
+    client: Client,
+    guest: JoinHandle<()>,
+    relay: String,
+}
+
+impl Held {
+    // Let the completion answer and its worker exit; the client is handed
+    // back, since the relay lives with it.
+    async fn finish(self) -> Client {
+        assert!(self.fake.release_one(Point::Send), "the worker's send was held");
+        self.guest.await.expect("the guest task joins");
+        await_gone(&self.fake).await;
+        self.client
+    }
 }
 
 fn http() -> HyperClient<hyper_util::client::legacy::connect::HttpConnector, Body> {

@@ -1,19 +1,19 @@
-//! The egress proxy: what it admits, what it refuses, and the tunnel it
-//! carries.
+//! The egress proxy: the secret it demands, what it admits, what it refuses,
+//! and the tunnel it carries.
 
 mod support;
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use omnia_sandbox::{Child, Grant, Options};
-use support::{connect, proxy_of};
+use support::{Proxy, connect, proxy_of};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 // The proxy of a session around a private directory, admitting `hosts`,
 // with the process that keeps it serving.
-async fn proxy(hosts: &[&str]) -> (SocketAddr, Child) {
+async fn proxy(hosts: &[&str]) -> (Proxy, Child) {
     let sandbox = connect(Options::default()).await;
     let grant = Grant {
         egress: hosts.iter().map(ToString::to_string).collect(),
@@ -22,9 +22,17 @@ async fn proxy(hosts: &[&str]) -> (SocketAddr, Child) {
     proxy_of(&support::granted(&sandbox, None, &grant).await).await
 }
 
-// One request to the proxy: the status line's code, the body, and the
-// stream, which is the tunnel after a `200`.
-async fn request(proxy: SocketAddr, request: &str) -> (u16, String, TcpStream) {
+// What the proxy answered one request with.
+struct Answer {
+    status: u16,
+    // The status line and the headers.
+    head: String,
+    body: String,
+    // The tunnel, after a `200`.
+    stream: TcpStream,
+}
+
+async fn request(proxy: SocketAddr, request: &str) -> Answer {
     let mut stream = TcpStream::connect(proxy).await.expect("the proxy listens");
     stream.write_all(request.as_bytes()).await.expect("the request is written");
     let mut head = Vec::new();
@@ -45,11 +53,25 @@ async fn request(proxy: SocketAddr, request: &str) -> (u16, String, TcpStream) {
         .unwrap_or(0);
     let mut body = vec![0; length];
     stream.read_exact(&mut body).await.expect("the body");
-    (status, String::from_utf8_lossy(&body).into_owned(), stream)
+    Answer {
+        status,
+        head,
+        body: String::from_utf8_lossy(&body).into_owned(),
+        stream,
+    }
 }
 
-async fn connect_to(proxy: SocketAddr, target: &str) -> (u16, String, TcpStream) {
-    request(proxy, &format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n")).await
+// A `CONNECT` presenting the session's own secret.
+async fn connect_to(proxy: &Proxy, target: &str) -> Answer {
+    connect_as(proxy.address, Some(&proxy.authorization()), target).await
+}
+
+// A `CONNECT` presenting `authorization`, or no credential at all.
+async fn connect_as(proxy: SocketAddr, authorization: Option<&str>, target: &str) -> Answer {
+    let authorization =
+        authorization.map_or_else(String::new, |value| format!("Proxy-Authorization: {value}\r\n"));
+    request(proxy, &format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{authorization}\r\n"))
+        .await
 }
 
 // An echo server on the host's loopback, answering one connection.
@@ -97,15 +119,51 @@ fn own_address() -> Option<IpAddr> {
 
 // --- The proxy ---
 
+// The secret is checked before the list, so neither no secret nor another
+// session's opens a tunnel, even to a host on the list.
+#[tokio::test]
+async fn credential() {
+    let server = echo_server().await;
+    let target = format!("127.0.0.1:{}", server.port());
+    let (other, _other_child) = proxy(&["127.0.0.1"]).await;
+    let (proxy, _child) = proxy(&["127.0.0.1"]).await;
+    let others = Proxy {
+        secret: other.secret,
+        ..proxy.clone()
+    };
+
+    for (authorization, whose) in
+        [(None, "no secret"), (Some(others.authorization()), "another session's secret")]
+    {
+        let Answer {
+            status, head, body, ..
+        } = connect_as(proxy.address, authorization.as_deref(), &target).await;
+        assert_eq!(status, 407, "{whose}: {body}");
+        let challenge = head.lines().find_map(|line| line.strip_prefix("proxy-authenticate: "));
+        assert!(challenge.is_some_and(|scheme| scheme.starts_with("Basic")), "{whose}: {head}");
+    }
+
+    let Answer {
+        status,
+        stream: mut tunnel,
+        ..
+    } = connect_to(&proxy, &target).await;
+    assert_eq!(status, 200);
+    tunnel.write_all(b"ping").await.expect("bytes into the tunnel");
+    let mut echoed = [0; 4];
+    tunnel.read_exact(&mut echoed).await.expect("bytes back");
+    assert_eq!(&echoed, b"ping");
+}
+
 #[tokio::test]
 async fn unlisted_host() {
     let (proxy, _child) = proxy(&["127.0.0.1", "registry.example.test"]).await;
-    let (status, body, _) = connect_to(proxy, "example.com:443").await;
+    let Answer { status, body, .. } = connect_to(&proxy, "example.com:443").await;
     assert_eq!(status, 403, "{body}");
     assert!(body.contains("not on the allowlist"), "{body}");
 
     // a listed name is admitted whether or not it resolves: an unreachable one is a 502
-    let (status, _, _) = connect_to(proxy, "registry.example.test:443").await;
+    let Answer { status, .. } = connect_to(&proxy, "registry.example.test:443").await;
     assert_eq!(status, 502);
 }
 
@@ -113,11 +171,11 @@ async fn unlisted_host() {
 async fn suffix_pattern() {
     let (proxy, _child) = proxy(&["*.example.test"]).await;
     for target in ["example.test:443", "a.example.test:443", "b.a.example.test:443"] {
-        let (status, body, _) = connect_to(proxy, target).await;
+        let Answer { status, body, .. } = connect_to(&proxy, target).await;
         assert_eq!(status, 502, "{target} is admitted: {body}");
     }
     for target in ["notexample.test:443", "example.test.evil:443", "test:443"] {
-        let (status, body, _) = connect_to(proxy, target).await;
+        let Answer { status, body, .. } = connect_to(&proxy, target).await;
         assert_eq!(status, 403, "{target} is refused: {body}");
     }
 }
@@ -126,7 +184,8 @@ async fn suffix_pattern() {
 async fn loopback_resolution() {
     let server = echo_server().await;
     let (proxy, _child) = proxy(&["localhost"]).await;
-    let (status, body, _) = connect_to(proxy, &format!("localhost:{}", server.port())).await;
+    let Answer { status, body, .. } =
+        connect_to(&proxy, &format!("localhost:{}", server.port())).await;
     assert_eq!(status, 403, "{body}");
     assert!(body.contains("loopback"), "{body}");
 }
@@ -135,7 +194,11 @@ async fn loopback_resolution() {
 async fn loopback_literal() {
     let server = echo_server().await;
     let (proxy, _child) = proxy(&["127.0.0.1"]).await;
-    let (status, _, mut tunnel) = connect_to(proxy, &format!("127.0.0.1:{}", server.port())).await;
+    let Answer {
+        status,
+        stream: mut tunnel,
+        ..
+    } = connect_to(&proxy, &format!("127.0.0.1:{}", server.port())).await;
     assert_eq!(status, 200);
 
     tunnel.write_all(b"ping").await.expect("bytes into the tunnel");
@@ -150,7 +213,11 @@ async fn loopback_literal() {
 async fn session_drop() {
     let server = silent_server().await;
     let (proxy, child) = proxy(&["127.0.0.1"]).await;
-    let (status, _, mut tunnel) = connect_to(proxy, &format!("127.0.0.1:{}", server.port())).await;
+    let Answer {
+        status,
+        stream: mut tunnel,
+        ..
+    } = connect_to(&proxy, &format!("127.0.0.1:{}", server.port())).await;
     assert_eq!(status, 200);
 
     drop(child);
@@ -158,7 +225,8 @@ async fn session_drop() {
     let mut byte = [0; 1];
     let closed = tokio::time::timeout(Duration::from_secs(5), tunnel.read(&mut byte)).await;
     assert!(matches!(closed, Ok(Ok(0) | Err(_))), "the tunnel stayed open: {closed:?}");
-    let refused = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(proxy)).await;
+    let refused =
+        tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(proxy.address)).await;
     assert!(matches!(refused, Ok(Err(_))), "the proxy still listens: {refused:?}");
 }
 
@@ -181,7 +249,7 @@ async fn denied_literals() {
             IpAddr::V4(_) => format!("{address}:80"),
             IpAddr::V6(_) => format!("[{address}]:80"),
         };
-        let (status, body, _) = connect_to(proxy, &target).await;
+        let Answer { status, body, .. } = connect_to(&proxy, &target).await;
         assert_eq!(status, 403, "{target}: {body}");
         assert!(body.contains(class), "{target}: {body}");
     }
@@ -190,27 +258,36 @@ async fn denied_literals() {
 #[tokio::test]
 async fn plain_http() {
     let (proxy, _child) = proxy(&["127.0.0.1", "example.com"]).await;
-    let (status, body, _) =
-        request(proxy, "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n").await;
+    let authorization = proxy.authorization();
+    let get = format!(
+        "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nProxy-Authorization: \
+         {authorization}\r\n\r\n"
+    );
+    let Answer { status, body, .. } = request(proxy.address, &get).await;
     assert_eq!(status, 405, "{body}");
 
-    let (status, body, _) = request(proxy, "CONNECT example.com HTTP/1.1\r\n\r\n").await;
+    let portless =
+        format!("CONNECT example.com HTTP/1.1\r\nProxy-Authorization: {authorization}\r\n\r\n");
+    let Answer { status, body, .. } = request(proxy.address, &portless).await;
     assert_eq!(status, 400, "{body}");
 }
 
+// Every proxy variable carries the same URL, the secret included.
 #[tokio::test]
 async fn environment() {
     let sandbox = connect(Options::default()).await;
     let output = support::run(&support::session(&sandbox, None).await, "env").await;
     let env = String::from_utf8_lossy(&output.stdout).into_owned();
-    let proxy = env
+    let url = env
         .lines()
         .find_map(|line| line.strip_prefix("HTTPS_PROXY="))
         .unwrap_or_else(|| panic!("HTTPS_PROXY is set: {env}"));
-    assert!(proxy.starts_with("http://127.0.0.1:"), "a loopback proxy: {proxy}");
+    let proxy = Proxy::parse(url);
+    assert_eq!(proxy.address.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST), "a loopback proxy: {url}");
+    assert!(!proxy.secret.is_empty(), "a secret: {url}");
     for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
     {
-        assert!(env.contains(&format!("{name}={proxy}\n")), "{name}: {env}");
+        assert!(env.contains(&format!("{name}={url}\n")), "{name}: {env}");
     }
     for name in ["NO_PROXY", "no_proxy"] {
         assert!(env.contains(&format!("{name}=127.0.0.1,localhost,::1,[::1]\n")), "{name}: {env}");
@@ -259,4 +336,48 @@ async fn confined_egress() {
         .await
         .expect("the probe answers");
     assert!(output.status.success(), "the tunnel: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+// Loopback is every session's, so one session reaches another's proxy. It
+// can neither present that proxy's secret nor read it from the other
+// session's process, so a host on the other's list stays shut to it.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn neighbour_proxy() {
+    let workspace = tempfile::tempdir().expect("a workspace");
+    let tree = workspace.path().join("tree");
+    std::fs::create_dir_all(&tree).expect("the tree");
+    support::probe(&tree);
+    let server = echo_server().await;
+    let sandbox = connect(Options::default()).await;
+    let listing = Grant {
+        egress: vec!["127.0.0.1".to_owned()],
+        ..Grant::default()
+    };
+    let (neighbour, child) = proxy_of(&support::granted(&sandbox, None, &listing).await).await;
+    let pid = child.pid().to_string();
+    let bound = Duration::from_secs(20);
+
+    let control = support::probe_outside(&tree, &["procargs", &pid]);
+    assert!(control.status.success(), "the sysctl answers outside every session");
+
+    let session = support::granted(&sandbox, Some(&tree), &Grant::default()).await;
+    let script = format!(
+        "HTTPS_PROXY=http://{} ./probe tunnel 127.0.0.1:{}",
+        neighbour.address,
+        server.port()
+    );
+    let output = support::sh(&session, &script).output(bound).await.expect("the probe answers");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "a tunnel opened through the neighbour's proxy");
+    assert!(stderr.contains(" 407 "), "{stderr}");
+
+    let session = support::granted(&sandbox, Some(&tree), &Grant::default()).await;
+    let output = support::sh(&session, &format!("./probe procargs {pid}"))
+        .output(bound)
+        .await
+        .expect("the probe answers");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "the neighbour's arguments and environment were read");
+    assert!(stderr.contains("sysctl"), "{stderr}");
 }

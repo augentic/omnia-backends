@@ -20,7 +20,9 @@ all-features = true
 
 [dependencies]
 anyhow.workspace = true
+base64ct.workspace = true
 bytes.workspace = true
+getrandom.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }

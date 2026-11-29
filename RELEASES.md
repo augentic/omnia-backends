@@ -59,6 +59,9 @@ Pairs with omnia 0.39.x.
   ([#203](https://github.com/augentic/omnia-backends/issues/203)).
 - `omnia-postgres` returns the column names of a query that selects no rows
   ([#203](https://github.com/augentic/omnia-backends/issues/203)).
+- `omnia-azure-blob` checks a container exists when it is opened, so opening
+  a missing one fails as `not-found`, at one request per open
+  ([#202](https://github.com/augentic/omnia-backends/issues/202)).
 
 ---
 

@@ -11,6 +11,7 @@ feature-depth = 1
 unmaintained = "workspace"
 ignore = [
   { id = "RUSTSEC-2026-0543", reason = "chrono soft-deprecated; workspace migration to jiff is planned" },
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4 via nkeys uses its AVX-512 backend only on nightly and the workspace builds on stable; no nkeys release reaches the fixed 5.1.0" },
 ]
 
 

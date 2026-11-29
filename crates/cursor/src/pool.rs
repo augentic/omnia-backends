@@ -78,7 +78,7 @@ impl Pool {
         }
 
         let registration = Arc::new(self.callback.register()?);
-        let spawned = Worker::spawn(&registration, self.relay.url(), session, self.log_output)?;
+        let spawned = Worker::spawn(self.relay.url(), session, self.log_output)?;
 
         // slot and token are held until the process is gone, however the lease ends
         let exited = spawned.exited();
@@ -90,7 +90,7 @@ impl Pool {
             drop(token);
         });
 
-        let worker = spawned.handshake().await?;
+        let worker = spawned.handshake(&registration).await?;
         Ok(Lease { worker, registration })
     }
 }

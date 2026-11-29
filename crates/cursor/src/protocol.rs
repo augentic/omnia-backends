@@ -87,6 +87,11 @@ impl Rpc {
         self.unary_empty("SdkBridgeControlService/Shutdown", &request).await
     }
 
+    pub async fn set_tool_callback(&self, url: &str, auth_token: &str) -> Result<()> {
+        let request = SetToolCallbackRequest { url, auth_token };
+        self.unary_empty("SdkBridgeControlService/SetToolCallback", &request).await
+    }
+
     pub async fn create_agent(&self, options: AgentOptions) -> Result<CreateAgentResponse> {
         self.unary("SdkAgentService/CreateAgent", &CreateAgentRequest { options }).await
     }
@@ -503,6 +508,14 @@ pub struct GetVersionResponse {
 #[serde(rename_all = "camelCase")]
 struct ShutdownRequest {
     grace_seconds: u32,
+}
+
+// no `Debug`: carries the callback token
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetToolCallbackRequest<'a> {
+    url: &'a str,
+    auth_token: &'a str,
 }
 
 #[derive(Serialize)]

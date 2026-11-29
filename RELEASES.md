@@ -93,6 +93,11 @@ Pairs with omnia 0.39.x.
   the new `Command::log_output`, which is off by default. Every release up
   to 0.32.1 logged each line at debug
   ([#216](https://github.com/augentic/omnia-backends/issues/216)).
+- `omnia-cursor` hands each `cursor-sdk-bridge` process its tool-callback
+  token in a call over the bridge's port, not on its command line, which
+  other processes on the machine can read. Every release up to 0.32.1
+  passed it as an argument
+  ([#208](https://github.com/augentic/omnia-backends/issues/208)).
 
 ---
 

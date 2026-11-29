@@ -11,7 +11,9 @@ use omnia_cursor::ConnectOptions;
 use omnia_test::host::scratch;
 use serde_json::json;
 use support::capture::Captured;
-use support::fake_bridge::{self, Codec, Config, Fault, History as _, Log, Point, Rpc, Spawnable};
+use support::fake_bridge::{
+    self, Codec, Config, Event, Fault, History as _, Log, Point, Rpc, Spawnable,
+};
 use support::harness::{
     await_gone, connect, options, run_guest, run_guest_lending, run_guest_over, sole_agent,
     spawning,
@@ -294,21 +296,39 @@ async fn tool_roundtrip(codec: Codec) {
 
 // The fake's one process advertised the guest's tool, and its one
 // `CallCustomTool` reached the client's endpoint with the URL and token the
-// process was started with.
+// handshake sent in `SetToolCallback`, never on the process's command line.
 fn called_back(log: &Log) {
     let workers = log.workers();
     assert_eq!(workers.len(), 1);
+    let worker = &workers[0];
     assert_eq!(
-        workers[0].saw(Rpc::CreateAgent)[0].arg["customTools"],
+        worker.saw(Rpc::CreateAgent)[0].arg["customTools"],
         json!(["lookup"]),
         "CreateAgent advertised the guest's function tool"
     );
-    let callbacks = workers[0].callbacks();
+
+    let callbacks = worker.callbacks();
     assert_eq!(callbacks.len(), 1, "one CallCustomTool POST: {}", log.summary());
     assert_eq!(callbacks[0].arg["status"], 200, "{}", callbacks[0].arg);
-    let (_, token) = workers[0].ready().expect("the process logged its callback identity");
-    assert_eq!(callbacks[0].text("token"), token, "the POST carried the process's own token");
-    let (_, sequence) = sole_agent(&workers[0]);
+
+    let (url, token) = (callbacks[0].text("url"), callbacks[0].text("token"));
+    let arguments = worker.arguments();
+    assert!(
+        !arguments.iter().any(|argument| argument == token),
+        "the callback token is an argument: {arguments:?}"
+    );
+    assert_eq!(
+        worker.callback(),
+        Some((url.to_owned(), token.to_owned())),
+        "the POST went where SetToolCallback said, with its token"
+    );
+    let rpcs: Vec<Rpc> = worker.events.iter().filter_map(Event::rpc).take(4).collect();
+    assert_eq!(
+        rpcs,
+        [Rpc::Ping, Rpc::GetVersion, Rpc::SetToolCallback, Rpc::CreateAgent],
+        "the handshake sent the callback before the agent was created"
+    );
+    let (_, sequence) = sole_agent(worker);
     assert_eq!(sequence, [Rpc::CreateAgent, Rpc::Send, Rpc::CloseAgent, Rpc::DeleteAgent]);
 }
 

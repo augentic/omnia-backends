@@ -718,9 +718,9 @@ mod seatbelt {
         passed(&output, "the copy's own files");
     }
 
-    // The host process's arguments carry the callback token. Neither `ps` nor
-    // the sysctl it reads them through answers for a process outside. `ps` is
-    // setuid, so it never runs inside at all.
+    // Neither `ps` nor the sysctl it reads a process's arguments through
+    // answers for a process outside. `ps` is setuid, so it never runs inside
+    // at all.
     #[tokio::test]
     async fn host_process() {
         let (_workspace, tree) = tree();

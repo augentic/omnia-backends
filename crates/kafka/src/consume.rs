@@ -198,13 +198,14 @@ pub fn records(consumer: &KafkaConsumer) -> impl Stream<Item = Result<OwnedMessa
 //
 // At most `IN_FLIGHT` records are with the handler at once, or the handler's
 // `max_in_flight` where it takes fewer, and records sharing a key go one at
-// a time in pull order. A record is done, and its
-// offset eligible to commit, once the handler returns `Ok` and every send
-// issued before that is delivered. A failed outcome ends the loop: the
-// record was never done, so a restart redelivers it from the committed
-// offset. A stop ends the pull, and a record whose turn comes after it is
-// never handed over, so it is never done either. The loop then returns once
-// the records already with the handler are done.
+// a time in pull order. A record is done, and its offset eligible to commit,
+// once the handler returns `Ok` or rejects it, and every send issued before
+// that is delivered. Any other failure ends the loop, as does a framed
+// record whose schema cannot be fetched: the record was never done, so a
+// restart redelivers it from the committed offset. A stop ends the pull, and
+// a record whose turn comes after it is never handed over, so it is never
+// done either. The loop then returns once the records already with the
+// handler are done.
 pub async fn run(
     records: impl Stream<Item = Result<OwnedMessage>>, shared: Arc<Shared>,
     registry: Option<Registry>, topic_prefix: String, handler: Arc<dyn Handler>,
@@ -328,9 +329,11 @@ impl Delivery {
 
     // `Ok` for a record of a partition revoked while it waited: it is
     // redelivered from the committed offset, to whichever consumer holds
-    // the partition now. `Ok` too for a record no guest could read: it is
-    // dropped, logged, counted, and committed past.
-    async fn handle(&self, record: &OwnedMessage, ticket: Ticket) -> Result<(), HandleError> {
+    // the partition now. `Ok` too for a record no guest could read, or one
+    // the guest rejected: it is counted and committed past. A framed record
+    // whose schema cannot be fetched is an `Err`, since a later delivery may
+    // decode it.
+    async fn handle(&self, record: &OwnedMessage, ticket: Ticket) -> Result<()> {
         if !self.shared.holds(record, ticket) {
             return Ok(());
         }
@@ -342,6 +345,7 @@ impl Delivery {
         let payload = match &self.registry {
             Some(registry) => match registry.decode(record.topic(), raw).await {
                 Ok(payload) => payload,
+                Err(rejection) if rejection.is_unavailable() => return Err(rejection.into()),
                 Err(rejection) => {
                     tracing::error!(
                         "record {}[{}]@{} dropped: {rejection}",
@@ -360,7 +364,17 @@ impl Delivery {
             },
             None => raw.to_vec(),
         };
-        self.handler.handle(message(record, topic, payload)).await?;
+        match self.handler.handle(message(record, topic, payload)).await {
+            Ok(()) => {}
+            Err(HandleError::Rejected(_)) => {
+                tracing::info!(
+                    monotonic_counter.discarded_messages = 1,
+                    topic = record.topic(),
+                    reason = "rejected"
+                );
+            }
+            Err(error) => return Err(error.into()),
+        }
         self.done(record, ticket);
         Ok(())
     }

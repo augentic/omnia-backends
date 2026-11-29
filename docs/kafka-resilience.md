@@ -10,8 +10,8 @@ host and its backend, is in
 ## Acceptance criteria
 
 1. **No silent loss.** A record is dropped only when the guest drops it on
-   purpose (it returns `Ok` without acting on it), or when no guest could
-   read it. Every drop the backend makes is logged at `error` and counted.
+   purpose (it returns `Ok` without acting on it, or rejects it), or when
+   no guest could read it. Every drop is logged at `error` and counted.
 2. **Processing order per message key.** Records sharing a key are handled
    one at a time, in offset order.
 3. **A short replay window.** A crash or restart replays a few hundred
@@ -171,13 +171,19 @@ failure was logged at `debug` and the payload went on unchanged.
   failure policy are the backend's.
 - **Match Node unless there is a reason not to.** Most services in the
   realtime domain are Node.
-- **A failure the guest reports is not committed.** A guest that returns
-  `Err`, traps or times out ends the consumer, and the restart replays the
+- **A failure that may pass is not committed.** A guest that releases its
+  record, traps or times out ends the consumer, and the restart replays the
   record (Node and Java both behave this way for a failure their handler
   does not catch). A guest that wants to move past a failure catches it and
   returns `Ok`, as Node's handlers do.
-- **A record no guest could read is dropped, logged and counted.** It is
-  committed past, as Node does.
+- **A record that can never be handled is dropped and counted.** A record
+  no guest could read is logged and committed past, as Node does. So is a
+  record the guest rejects, which the WIT says is delivered no more. The
+  host has already logged it.
+- **A record a later delivery could read is not dropped.** A framed record
+  whose schema cannot be fetched ends the consumer, so the restart delivers
+  it again once the registry answers. Node and Java drop it, which is the
+  silent loss acceptance criterion 1 rules out.
 - **CI cannot stand up a broker or a registry.** Real-service tests are
   `#[ignore]`d live tests in `tests/live.rs`. Deterministic logic gets unit
   tests.
@@ -226,10 +232,13 @@ unframed.
 
 - If it succeeds, the schema is cached and every waiter proceeds.
 - If it fails, every waiter fails with it. The failure is logged once at
-  `error`, with the registry's status and body. Each record it drops is
-  logged once more with its coordinates (acceptance criterion 1) and
-  counted, so the counter rises by the number of records affected. A send
-  it refuses is counted and returned to the guest, which has the detail.
+  `error`, with the registry's status and body. A record whose fetch could
+  not reach the registry, or drew an error answer other than 404, ends the
+  consumer, and the restart delivers it again (condition 7). Each record
+  the failure drops is logged once more with its coordinates (acceptance
+  criterion 1) and counted, so the counter rises by the number of records
+  affected. A send it refuses is counted and returned to the guest, which
+  has the detail.
 - A failure is not cached. The next record that needs the schema starts a
   new fetch.
 - A schema the registry returns but the backend cannot use (not JSON, not a
@@ -238,13 +247,12 @@ unframed.
 
 **The registry client is bounded.** Each request, connecting included,
 times out after 5 s. A transport failure (a refused or reset connection, DNS,
-a timeout) is retried twice, after a jittered wait of up to 100 ms and
-then 200 ms, as Node's registry client retries three times within 5 s. A
-hung registry therefore fails a fetch within about 15 s, where Node's
-client has no timeout and waits indefinitely. An HTTP error (429, 5xx) is
-not retried: the client only retries what `reqwest` itself failed, and a
-response with a status is a failed fetch at once. Nothing retries beyond
-that: the next record that needs the schema starts a new fetch.
+a timeout), or a 408, 429, 500, 502, 503 or 504 answer, is retried twice,
+after a jittered wait of up to 100 ms and then 200 ms, as Node's registry
+client retries three times within 5 s. A hung registry therefore fails a
+fetch within about 15 s, where Node's client has no timeout and waits
+indefinitely. Any other status is a failed fetch at once. Nothing retries
+beyond that: the next record that needs the schema starts a new fetch.
 
 **A cache hit takes a lock only to clone an `Arc`.** Each entry holds the
 schema id and its compiled validator, behind a `std::sync` lock. Nothing is
@@ -262,9 +270,10 @@ conditions 7 to 12.
   map of ready entries and in-flight shared futures. A
   `tokio::sync::OnceCell` does not fit, because it hands a failed fetch to
   the next waiter to retry instead of failing them all.
-- `Registry::decode` returns the payload or a drop with its reason.
-  `Delivery::handle` skips the guest for a drop, marks the record done, and
-  counts it.
+- `Registry::decode` returns the payload or a rejection with its reason.
+  `Delivery::handle` skips the guest for a rejection. It ends the consumer
+  when the registry could not be reached or answered with an error other
+  than 404, and otherwise marks the record done and counts it.
 - `Registry::encode` returns the framed bytes, or an error that `send`
   returns to the guest.
 - The `reqwest::Client` given to the registry client sets the timeouts;
@@ -341,8 +350,10 @@ pub trait Handler: Send + Sync + 'static {
 pub enum HandleError {
     /// No guest ran: the routed guest could not be loaded or instantiated.
     Unavailable(String),
-    /// The guest returned `Err`.
-    Rejected(types::Error),
+    /// The guest rejected the message, which no redelivery handles.
+    Rejected(String),
+    /// The guest released the message, as a failure that may pass.
+    Released { reason: String, delay: Option<Duration> },
     /// The guest trapped.
     Trapped(String),
     /// The guest ran past the deployment's guest timeout.
@@ -353,7 +364,8 @@ pub enum HandleError {
 | outcome of `MessagingHandler::handle` | returns            |
 | ------------------------------------- | ------------------ |
 | guest returned `Ok`                   | `Ok(())`           |
-| guest returned `Err`                  | `Err(Rejected)`    |
+| guest rejected the message            | `Err(Rejected)`    |
+| guest released the message            | `Err(Released)`    |
 | guest trapped                         | `Err(Trapped)`     |
 | guest ran past `GUEST_TIMEOUT_MS`     | `Err(TimedOut)`    |
 | no route for the topic                | `Ok(())`           |
@@ -394,12 +406,14 @@ While no slot or place is free the loop stops polling, librdkafka's
 prefetch fills to its own limits, and fetching stops. Nothing is lost: an
 offset is stored only once its record is done.
 
-**A failed outcome ends the loop.** When `handle` returns any `Err`, the
-loop stops taking records, the other records in flight are abandoned, and
+**A failure that may pass ends the loop.** When `handle` returns any `Err`
+but `Rejected`, or a framed record's schema cannot be fetched, the loop
+stops taking records, the other records in flight are abandoned, and
 `consume` returns the error naming the record (`topic[partition]@offset`).
 None of their offsets were stored, so the restart replays them from the
 committed offset. A record that fails every time keeps restarting the
-process until the guest is fixed, as in Java.
+process until the guest or the registry is fixed, as in Java. A `Rejected`
+record is done, as an `Ok` one is, and counted (condition 2).
 
 A hung guest holds its slot and lane for `GUEST_TIMEOUT_MS` (default 30 s)
 and then fails as `TimedOut`, well inside librdkafka's
@@ -417,8 +431,9 @@ handler (`keys_wait_only_on_themselves`,
 
 _Closes D9 and D10._
 
-An offset may be committed once the guest has returned `Ok` **and** every
-message sent before that return has been acknowledged by the broker.
+An offset may be committed once the guest has returned `Ok` or rejected the
+record **and** every message sent before that return has been acknowledged
+by the broker.
 Records finish out of order, so the tracker remembers finished offsets
 until the gap before them closes.
 
@@ -430,12 +445,13 @@ until the gap before them closes.
 | `message.timeout.ms`       | 120 000                             | how long librdkafka retries a send before giving up     |
 
 **The tracker.** Every `send` takes a number from one counter. When a
-guest returns `Ok`, its record is marked done with the counter's current
-value. The record is resolved once every send numbered below that value has
-a delivery report. The **resolved offset** of a partition is the highest
-offset with every record before it resolved, and it is the only offset
-stored. A record is registered with the tracker when it is pulled, before
-it joins its lane, so a later offset can never resolve past it.
+guest returns `Ok` or rejects its record, the record is marked done with
+the counter's current value. The record is resolved once every send
+numbered below that value has a delivery report. The **resolved offset**
+of a partition is the highest offset with every record before it
+resolved, and it is the only offset stored. A record is registered with
+the tracker when it is pulled, before it joins its lane, so a later offset
+can never resolve past it.
 
 A send that librdkafka refuses to queue reports itself to the tracker, and
 so does a send that is never delivered, so neither stalls the counter.
@@ -455,8 +471,10 @@ Tests: tracker unit tests
 `revoked_partition_drops_its_records`,
 `enqueue_failure_does_not_stall_delivered`). The live test `at_least_once`
 completes records out of order, publishes before completing one, and reads
-the group's committed offset. It then fails one record and checks that
-`consume` ends with the commit stopped before it.
+the group's committed offset. It then releases one record and checks that
+`consume` ends with the commit stopped before it. The live test `reject`
+checks that a rejected record is committed past while the consumer keeps
+running.
 
 ## Error conditions
 
@@ -475,11 +493,16 @@ starts it again from the committed offset.
 - **Node:** the handler catches the failure and calls `next()`. Committed.
 - **Java:** the processor catches the failure and returns. Committed.
 
-**2. The guest returns `Err`, traps, times out, or cannot be started.**
+**2. The guest rejects or releases the record, traps, times out, or
+cannot be started.**
 
-- **Backend:** not committed. The host logs it and counts
-  `processing_errors` (change 6), then the backend ends the consumer
-  (change 7). Restart, and the record is replayed.
+- **Backend:** the host logs it and counts `processing_errors` (change 6).
+  - A rejected record is one the WIT says is delivered no more. It is
+    committed once the guest's earlier sends are delivered, and counted as
+    `discarded_messages{reason="rejected"}`. Node's and Java's handlers
+    treat a failure they catch the same way (condition 1).
+  - Anything else is not committed. The backend ends the consumer
+    (change 7). Restart, and the record is replayed.
 - **Node:** the error escapes the handler, so `next()` is never called and
   the process exits on the unhandled rejection. Restart, and the record is
   replayed.
@@ -537,14 +560,15 @@ registered schema.**
 **7. The registry cannot be reached when decoding (unreachable, timeout,
 401, 403, 429, 5xx).**
 
-- **Backend:** a transport failure is retried twice within the fetch; an
-  HTTP error is not. If the fetch fails, every record waiting on it is
-  dropped without running a guest, and committed. One `error` line per
-  failed fetch with
-  the status and body, one per dropped record with its coordinates;
-  `discarded_messages{reason="registry_unavailable"}` rises by one per
-  record (change 2, D13). A schema that comes back unusable is the same
-  path under `reason="invalid_schema"`.
+- **Backend:** a transport failure, or a 408, 429, 500, 502, 503 or 504
+  answer, is retried twice within the fetch; any other error is not. If
+  the fetch fails, it is logged once at `error` with the status and body,
+  and every record waiting on it ends the consumer without running a
+  guest. Nothing is committed. Restart, and the record is replayed once
+  the registry answers. Until then each restart begins with an empty cache
+  and ends again at the first framed record (change 2, D13). Unlike Node
+  and Java, the backend does not drop the record, which a later delivery
+  can read (acceptance criterion 1).
 - **Node:** the registry library fetches by schema id, one request per id
   at a time, retrying three times within 5 s and with no request timeout.
   A failure is logged at `error` and counted as
@@ -557,7 +581,9 @@ registered schema.**
 
 - **Backend:** dropped without running a guest, and committed. Logged at
   `error` and counted as `discarded_messages{reason="unknown_schema"}`. Not
-  cached, so the next record with that id asks again (change 2).
+  cached, so the next record with that id asks again (change 2). A schema
+  that comes back unusable is the same path under
+  `reason="invalid_schema"`.
 - **Node:** the same path as condition 7. Logged, counted as
   `discarded_message_count`, committed.
 - **Java:** logged at `error` and skipped. Committed.
@@ -619,19 +645,21 @@ tracing::info!(monotonic_counter.discarded_messages = 1, topic = %topic, reason 
 | -------------------- | ------------- | ----------------------------- | ------------------------------------------------------------------ | ---------- |
 | `message_counter`    | `omnia`       | `service`                     | every message handed to `handle`, including one with no route      | all        |
 | `processing_errors`  | `omnia`       | `service`, `topic`, `error`   | every `Err` from `handle`                                          | 2          |
-| `discarded_messages` | `omnia-kafka` | `topic`, `reason`             | a record dropped without running a guest                           | 7, 8, 9    |
+| `discarded_messages` | `omnia-kafka` | `topic`, `reason`             | a record dropped without running a guest, or rejected by the guest | 2, 8, 9    |
 | `publish_refused`    | `omnia-kafka` | `topic`, `reason`             | a send that returned `Err` to the guest                            | 3, 11, 12  |
 | `delivery_failures`  | `omnia-kafka` | `topic`                       | a queued send never delivered within 120 s                         | 4          |
 
 `reason` values:
 
-- `discarded_messages`: `registry_unavailable`, `unknown_schema`,
-  `invalid_schema`, `invalid_payload`.
+- `discarded_messages`: `rejected`, `unknown_schema`, `invalid_schema`,
+  `invalid_payload`.
 - `publish_refused`: `refused` (librdkafka would not queue it),
   `registry_unavailable`, `invalid_schema`, `invalid_payload`.
 
-A record dropped by the backend never reaches `handle`, so it is in
-neither `message_counter` nor `processing_errors`.
+A record the backend drops without running a guest never reaches
+`handle`, so it is in neither `message_counter` nor `processing_errors`. A
+rejected record did reach `handle`, so it is in both, and in
+`discarded_messages` too.
 
 ### Gauges
 
@@ -655,11 +683,11 @@ At `error`:
 | `issue processing message`                      | `omnia`            | 2         | service, topic, the `HandleError`         |
 | `failed to deliver message {key}`               | `omnia-kafka`      | 4         | key, librdkafka's error                   |
 | `schema {id} fetch failed` / `{subject} fetch failed` | `omnia-kafka` | 7, 8, 11  | once per fetch: status, body              |
-| `record {topic}[{partition}]@{offset} dropped`  | `omnia-kafka`      | 7, 8, 9   | once per record: reason, schema id, errors |
+| `record {topic}[{partition}]@{offset} dropped`  | `omnia-kafka`      | 8, 9      | once per record: reason, schema id, errors |
 | `send to {topic} not encoded`                   | `omnia-kafka`      | 12        | schema id, errors                         |
 
-A consumer that ends (conditions 2 and 5) ends the process with its error
-on stderr: `record {topic}[{partition}]@{offset} failed; ending the
+A consumer that ends (conditions 2, 5 and 7) ends the process with its
+error on stderr: `record {topic}[{partition}]@{offset} failed; ending the
 consumer`, or `fatal kafka consumer error: …`.
 
 At `warn`: an unframed payload, once per topic (condition 6); a topic with
@@ -672,17 +700,21 @@ failing.
 No guest code needs to change and the WIT is untouched. What a guest
 author should know:
 
-- **Returning `Err` replays the record.** An `Err`, a trap or a hang
-  restarts the process and the record is delivered again. To move past a
-  failure, catch it and return `Ok`, as Node's handlers do.
+- **A release replays the record, and a reject drops it.** A release, a
+  trap or a hang restarts the process and the record is delivered again. A
+  rejected record is committed past, counted, and never delivered again.
+  The guest SDK rejects a bad request or a conflict, and releases any
+  other error. To move past a failure without either, catch it and return
+  `Ok`, as Node's handlers do.
 - **`send` can return an error:** librdkafka refused the message, the
   registry could not be reached, or the payload fails the topic's schema.
   Passing it up means condition 2. Catching it and returning `Ok` commits
   the record, as Node's handlers do; `trip-update` should do this in place
   of its `outcome?` in `vp.rs`.
-- **A record no guest could read never arrives.** A framed record whose
-  schema cannot be fetched, or whose payload is invalid, is dropped, logged
-  and counted by the backend.
+- **A record no guest could read never arrives.** A framed record with no
+  such schema, an unusable schema, or an invalid payload is dropped,
+  logged and counted by the backend. One whose schema cannot be fetched
+  arrives once the registry answers.
 - **A record can be delivered twice** after a restart or rebalance.
   `trip-update` already discards a position older than the one it holds.
 - **The handler's return is the completion.** Work spawned and not awaited
@@ -714,8 +746,8 @@ topic rather than infer from these numbers.
   format; the single-flight schema cache.
 - **`omnia-kafka` live tests** (`#[ignore]`d, recipe in the crate README):
   `keyed_sends`, `registry_wire_format`, `registry_unframed`,
-  `registry_id_mismatch` and `at_least_once`, with the test playing the
-  host's `Handler`.
+  `registry_id_mismatch`, `registry_outage`, `at_least_once`, `reject`
+  and `stop`, with the test playing the host's `Handler`.
 - **End to end.** The `runtime` example running `trip-update` over a
   `KafkaMirror` replay, by hand: no pool errors, no out-of-order
   overwrites, committed offsets advancing.

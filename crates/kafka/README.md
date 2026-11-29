@@ -37,16 +37,17 @@ With a registry configured, a payload that carries the Confluent wire-format hea
 
 | `reason` | When |
 |----------|------|
-| `registry_unavailable` | The registry could not be reached or timed out (5 s per request, two retries for a transport failure), or answered with an error other than 404 (not retried) |
 | `unknown_schema` | The registry has no schema under the header's id (404) |
 | `invalid_schema` | The registry's schema is not JSON, or is not a JSON Schema the backend can compile |
 | `invalid_payload` | The payload is not JSON, or fails its schema |
+
+A framed record whose schema cannot be fetched is not dropped. It ends the consumer before any guest sees it, and the restart delivers it again (see [Failure and shutdown](#failure-and-shutdown)). A fetch fails this way when the registry cannot be reached, times out (5 s per request), or answers with any error other than 404, such as a 401 once its credentials are rotated. A failed connection, a timeout, or a 408, 429, 500, 502, 503 or 504 answer is retried twice first. Each restart begins with no schemas cached, so until the registry answers, the first framed record on any topic ends the consumer again.
 
 Records needing the same schema wait on one fetch. A fetch that fails is logged once with the registry's status and body, fails every record waiting on it, and is not cached: the next record with that id fetches again. Because decoding is decided by the header alone, a topic whose payloads are binary and can start with `0x00` must not be consumed with a registry configured.
 
 ### Offsets
 
-Delivery is at-least-once. A record's offset is eligible to commit once the guest's handler has returned `Ok` and every message the guest sent before returning has been acknowledged by the broker. Offsets are committed every `KAFKA_COMMIT_INTERVAL_MS`, so a crash or redeploy replays at most that much input plus the records still waiting on a broker acknowledgement; guests must tolerate seeing a record twice.
+Delivery is at-least-once. A record's offset is eligible to commit once the guest's handler has returned `Ok`, or the guest has rejected the record, and every message the guest sent before returning has been acknowledged by the broker. Offsets are committed every `KAFKA_COMMIT_INTERVAL_MS`, so a crash or redeploy replays at most that much input plus the records still waiting on a broker acknowledgement; guests must tolerate seeing a record twice.
 
 ### Producing
 
@@ -61,11 +62,13 @@ With a registry configured, the first send to a topic looks up the latest schema
 | `invalid_schema` | The subject's schema is not JSON, or is not a JSON Schema the backend can compile |
 | `invalid_payload` | The payload is not JSON, or fails the topic's schema; logged at `error` with the validation errors |
 
-A guest that passes the error up ends the consumer (below). A guest that handles it and returns `Ok` has its record committed.
+A guest that passes the error up fails its record: a release ends the consumer, and a reject is committed past (below). A guest that handles it and returns `Ok` has its record committed.
 
 ### Failure and shutdown
 
-A record the guest does not handle — its handler returned `Err`, trapped, or timed out, or the host could not load or instantiate a guest for it — ends the consumer, and the process exits non-zero for the orchestrator to restart. The record's offset was never stored, so the restart redelivers it, and everything after it, from the committed offset; a record that fails every time blocks its partition until the guest is fixed. A fatal consumer error (librdkafka has given up on the consumer) ends the consumer the same way. Transient errors are logged and retried by librdkafka.
+A record the guest rejects, as one no redelivery can handle, is committed past and counted as `discarded_messages` with `reason` `rejected`. The host has already logged it.
+
+Any other record the guest does not handle ends the consumer, and the process exits non-zero for the orchestrator to restart. That is a record the guest released, one whose handler trapped or timed out, or one the host could not load or instantiate a guest for. The record's offset was never stored, so the restart redelivers it, and everything after it, from the committed offset; a record that fails this way every time blocks its partition until the guest is fixed. A framed record whose schema cannot be fetched (above) ends the consumer the same way, as does a fatal consumer error (librdkafka has given up on the consumer). Transient errors are logged and retried by librdkafka.
 
 When the host stops, the consumer pulls no more records and hands the guest none it has not already handed over. It waits for the records the guest holds, then returns. A record it pulled but did not hand over was never done, so the restart redelivers it, and everything after it, from the committed offset. On shutdown the producer is flushed for up to 10 s and the consumer commits what it has stored.
 
@@ -73,7 +76,7 @@ When the host stops, the consumer pulls no more records and hands the guest none
 
 | Counter | Attributes | Counts |
 |---------|------------|--------|
-| `discarded_messages` | `topic`, `reason` | A record dropped without running a guest |
+| `discarded_messages` | `topic`, `reason` | A record dropped without running a guest, or one the guest rejected (`reason` `rejected`) |
 | `publish_refused` | `topic`, `reason` | A send that returned `Err` to the guest |
 | `delivery_failures` | `topic` | Queued message not delivered within 120 s; the log line carries the key |
 
@@ -123,9 +126,15 @@ framed sends must carry the Confluent wire format and decode back through
 dropped and committed past, an unframed payload on a topic that has a
 schema is delivered unchanged, and a record is validated against the schema
 its header names rather than the subject's latest (one failing its own
-schema is dropped). `at_least_once` completes delivered records in various
-orders and checks what is delivered and what is committed, then fails one
-record and checks that the consumer ends with the commit stopped before it.
+schema is dropped). `registry_outage` points one backend at a registry that
+is not there and checks that a framed record ends its consumer before any
+guest sees it, with the commit stopped before it, then that a backend in
+the same group that can reach the registry receives it. `at_least_once`
+completes delivered records in various orders and checks what is delivered
+and what is committed, then releases one record and checks that the
+consumer ends with the commit stopped before it. `reject` rejects one
+record and checks that the commit moves past it, the consumer keeps
+running, and the record behind it on its key still arrives.
 `stop` stops the handler with one record in flight and another waiting
 behind it on its key, then checks that the consumer returns once the first
 completes, hands over nothing more, and keeps the commit before the record

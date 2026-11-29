@@ -595,13 +595,14 @@ async fn at_least_once() -> Result<()> {
     side.complete(Ok(()));
     wait_offset(&group, &topic, tail).await?;
 
-    // a record the guest rejects ends the consumer with its offset uncommitted
+    // a record the guest releases ends the consumer with its offset uncommitted
     client.send(topic.clone(), keyed_message("f0", &[("key", "f")])).await?;
-    let rejected = consuming.next().await?;
-    assert_eq!(rejected.offset(), tail);
-    rejected.complete(Err(HandleError::Rejected("rejected f".to_owned())));
+    let released = consuming.next().await?;
+    assert_eq!(released.offset(), tail);
+    let reason = "released f".to_owned();
+    released.complete(Err(HandleError::Released { reason, delay: None }));
     let ended = (&mut consuming.task).await.context("the consume task joins")?;
-    let error = ended.expect_err("a rejected record ends the consumer");
+    let error = ended.expect_err("a released record ends the consumer");
     assert!(
         format!("{error:#}").contains(&format!("{topic}[0]@{tail}")),
         "unexpected error: {error:#}"
@@ -612,6 +613,42 @@ async fn at_least_once() -> Result<()> {
     drop(backend);
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(group_offset(&group, &topic)?, Some(tail), "shutdown keeps the stored offset");
+    Ok(())
+}
+
+// Both records share a key, so the second is handed over only after the
+// first's outcome is in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Kafka broker (KAFKA_BROKERS); run with --run-ignored"]
+async fn reject() -> Result<()> {
+    let topic = unique("omnia.live.reject");
+    create_topic(&topic, 1).await?;
+    let group = unique("omnia-live-reject");
+    let backend = Client::connect_with(options(
+        1,
+        PartitionerScheme::KafkaJs,
+        Some(ConsumerOptions {
+            topics: vec![topic.clone()],
+            group_id: group.clone(),
+        }),
+        None,
+    ))
+    .await?;
+    let client: Arc<dyn Endpoint> = MessagingClient::endpoint(&backend).await?;
+    let mut consuming = Consuming::start(&client, UNBOUNDED).await;
+
+    for payload in ["r0", "r1"] {
+        client.send(topic.clone(), keyed_message(payload, &[("key", "k")])).await?;
+    }
+    let rejected = consuming.next().await?;
+    assert_eq!(rejected.payload(), b"r0");
+    rejected.complete(Err(HandleError::Rejected("rejected r0".to_owned())));
+
+    let after = consuming.next().await?;
+    assert_eq!(after.payload(), b"r1", "the record behind the rejected one arrives");
+    after.complete(Ok(()));
+    wait_offset(&group, &topic, 2).await?;
+    assert!(!consuming.task.is_finished(), "a rejected record leaves the consumer running");
     Ok(())
 }
 
@@ -704,5 +741,77 @@ async fn registry_id_mismatch() -> Result<()> {
     assert_eq!(received.payload(), payload, "the header is stripped under the older id");
     received.complete(Ok(()));
     wait_offset(&subscriber.group, &topic, 2).await?;
+    Ok(())
+}
+
+// The first backend's registry is a local port nothing listens on. The
+// second, in the same group, has the real one. An unframed record is
+// committed first: a group with no committed offset starts at the end of the
+// partition, so the second backend would otherwise skip the framed record
+// whatever the first did with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs Kafka + Schema Registry (KAFKA_BROKERS, KAFKA_REGISTRY_URL); run with --run-ignored"]
+async fn registry_outage() -> Result<()> {
+    let topic = unique("omnia.live.registry-outage");
+    create_topic(&topic, 1).await?;
+    let (registry, registry_options) = registry_client();
+    let schema_id = register_schema(&registry, &topic, r#"{"type":"object"}"#).await?;
+    let group = unique("omnia-live-registry-outage");
+    let consumer = ConsumerOptions {
+        topics: vec![topic.clone()],
+        group_id: group.clone(),
+    };
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let unreachable = RegistryOptions {
+        url: format!("http://127.0.0.1:{port}"),
+        api_key: None,
+        api_secret: None,
+    };
+    let backend = Client::connect_with(options(
+        1,
+        PartitionerScheme::KafkaJs,
+        Some(consumer.clone()),
+        Some(unreachable),
+    ))
+    .await?;
+    let client: Arc<dyn Endpoint> = MessagingClient::endpoint(&backend).await?;
+    let mut consuming = Consuming::start(&client, UNBOUNDED).await;
+
+    produce_raw(&topic, "unframed", br#"{"hello":"unframed"}"#).await?;
+    consuming.next().await?.complete(Ok(()));
+    wait_offset(&group, &topic, 1).await?;
+
+    let payload = br#"{"hello":"outage"}"#;
+    produce_raw(&topic, "framed", &framed(schema_id, payload)).await?;
+    let ended = tokio::time::timeout(RECV_TIMEOUT, &mut consuming.task)
+        .await
+        .context("timed out waiting for the consumer to end")?
+        .context("the consume task joins")?;
+    let error = ended.expect_err("a record whose schema cannot be fetched ends the consumer");
+    let error = format!("{error:#}");
+    assert!(error.contains(&format!("{topic}[0]@1")), "unexpected error: {error}");
+    assert!(error.contains("registry unavailable"), "unexpected error: {error}");
+    assert!(consuming.nothing(Duration::from_millis(100)).await, "no guest sees the record");
+
+    drop(client);
+    drop(backend);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(group_offset(&group, &topic)?, Some(1), "the record is not committed");
+
+    let backend = Client::connect_with(options(
+        1,
+        PartitionerScheme::KafkaJs,
+        Some(consumer),
+        Some(registry_options),
+    ))
+    .await?;
+    let client: Arc<dyn Endpoint> = MessagingClient::endpoint(&backend).await?;
+    let mut consuming = Consuming::start(&client, UNBOUNDED).await;
+    let received = consuming.next().await?;
+    assert_eq!(received.offset(), 1, "the record is delivered again");
+    assert_eq!(received.payload(), payload, "the header is stripped once the schema is fetched");
+    received.complete(Ok(()));
+    wait_offset(&group, &topic, 2).await?;
     Ok(())
 }

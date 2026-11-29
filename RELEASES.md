@@ -34,6 +34,14 @@ Pairs with omnia 0.39.x.
   was.
 - `omnia-kafka` hands the host no more records at once than the handler's
   `max_in_flight`, where that is below its own 64.
+- `omnia-kafka` ends the consumer when it cannot fetch a framed record's
+  schema, where it committed past the record and counted it as
+  `discarded_messages{reason="registry_unavailable"}`. The restart delivers
+  the record again once the registry answers
+  ([#199](https://github.com/augentic/omnia-backends/issues/199)).
+- `omnia-kafka` commits past a record the guest rejects, and counts it as
+  `discarded_messages{reason="rejected"}`, where it ended the consumer
+  ([#199](https://github.com/augentic/omnia-backends/issues/199)).
 - `omnia-nats` refuses a `NATS_ADDR` that carries a user name or password,
   which async-nats never sent. Sign in with `NATS_JWT` and `NATS_SEED`
   ([#216](https://github.com/augentic/omnia-backends/issues/216)).

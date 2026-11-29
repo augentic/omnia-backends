@@ -47,7 +47,14 @@ fn assert_field(row: &Row, name: &str, expected: &Value) {
 async fn sql_sql_db() -> Result<()> {
     let client = Client::connect().await?;
     let conn = client.open("default".to_owned()).await?;
-    for table in ["batch_items", "rollback_items", "placeholder_items", "value_items"] {
+    for table in [
+        "batch_items",
+        "rollback_items",
+        "conversion_items",
+        "placeholder_items",
+        "transaction_items",
+        "value_items",
+    ] {
         conn.execute(format!("DROP TABLE IF EXISTS {table}"), vec![]).await?;
     }
     drop(conn);
@@ -98,6 +105,66 @@ async fn scalar_types() -> Result<()> {
     assert_field(row, "bin", &Value::Binary(Some(vec![0x00, 0x01, 0xFF])));
     // uint64 is clamped into int8 on the way in, so it comes back as Int64.
     assert_field(row, "u64_clamped", &Value::Int64(Some(100)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Postgres (POSTGRES_URL); run with --run-ignored"]
+async fn mismatched_types() -> Result<()> {
+    let conn = connect().await?;
+    let rows = conn
+        .query(
+            "SELECT $1::int8 AS i32_bigint, $2::int4 AS i64_integer, \
+             $3::float8 AS f32_double, $4::float4 AS f64_real, \
+             $5::float8 AS i64_double, $6::int8 AS f64_bigint, \
+             $7::timestamptz AS naive_tz, $8::timestamp AS tz_naive, \
+             $9::bytea AS text_bytes, $10::text AS bytes_text, \
+             $11::float8 AS f32_inf, $12::float4 AS f64_inf, $13::float4 AS f64_neg_inf"
+                .to_owned(),
+            vec![
+                Value::Int32(Some(7)),
+                Value::Int64(Some(42)),
+                Value::Float(Some(0.5)),
+                Value::Double(Some(0.25)),
+                Value::Int64(Some(10)),
+                Value::Double(Some(3.0)),
+                Value::Timestamp(Some("2024-01-20 15:30:45".to_owned())),
+                Value::Timestamp(Some("2024-01-20T15:30:45+02:00".to_owned())),
+                Value::Str(Some("héllo".to_owned())),
+                Value::Binary(Some("héllo".as_bytes().to_vec())),
+                Value::Float(Some(f32::INFINITY)),
+                Value::Double(Some(f64::INFINITY)),
+                Value::Double(Some(f64::NEG_INFINITY)),
+            ],
+        )
+        .await?;
+
+    assert_eq!(rows.len(), 1, "one row returned");
+    let row = &rows[0];
+    assert_field(row, "i32_bigint", &Value::Int64(Some(7)));
+    assert_field(row, "i64_integer", &Value::Int32(Some(42)));
+    assert_field(row, "f32_double", &Value::Double(Some(0.5)));
+    assert_field(row, "f64_real", &Value::Float(Some(0.25)));
+    assert_field(row, "i64_double", &Value::Double(Some(10.0)));
+    assert_field(row, "f64_bigint", &Value::Int64(Some(3)));
+    assert_field(row, "naive_tz", &Value::Timestamp(Some("2024-01-20T15:30:45+00:00".to_owned())));
+    assert_field(row, "tz_naive", &Value::Timestamp(Some("2024-01-20 13:30:45".to_owned())));
+    assert_field(row, "text_bytes", &Value::Binary(Some("héllo".as_bytes().to_vec())));
+    assert_field(row, "bytes_text", &Value::Str(Some("héllo".to_owned())));
+    assert_field(row, "f32_inf", &Value::Double(Some(f64::INFINITY)));
+    assert_field(row, "f64_inf", &Value::Float(Some(f32::INFINITY)));
+    assert_field(row, "f64_neg_inf", &Value::Float(Some(f32::NEG_INFINITY)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Postgres (POSTGRES_URL); run with --run-ignored"]
+async fn empty_select() -> Result<()> {
+    let conn = connect().await?;
+    let selected =
+        conn.select("SELECT 1 AS one, 'x' AS two WHERE false".to_owned(), vec![]).await?;
+    assert_eq!(selected.columns, ["one", "two"]);
+    assert!(selected.rows.is_empty(), "{:?}", selected.rows);
     Ok(())
 }
 
@@ -313,6 +380,22 @@ async fn error_kinds() -> Result<()> {
         Some(Error::Invalid(message)) if message.contains("statement 2 of the batch")
     );
     assert!(at_position, "{err}");
+
+    let mismatches = [
+        ("SELECT $1::int4", Value::Int64(Some(3_000_000_000))),
+        ("SELECT $1::int8", Value::Double(Some(1.5))),
+        ("SELECT $1::float8", Value::Int64(Some((1_i64 << 53) + 1))),
+        ("SELECT $1::int8", Value::Str(Some("12345678".to_owned()))),
+        ("SELECT $1::date", Value::Int32(Some(7))),
+    ];
+    for (sql, value) in mismatches {
+        let err = conn.query(sql.to_owned(), vec![value]).await.expect_err(sql);
+        let names_parameter = matches!(
+            err.downcast_ref::<Error>(),
+            Some(Error::Invalid(message)) if message.contains("$1")
+        );
+        assert!(names_parameter, "{sql}: {err}");
+    }
     Ok(())
 }
 

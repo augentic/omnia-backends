@@ -291,18 +291,14 @@ fn float_to_i64(value: f64) -> Option<i64> {
     (int as f64 == value).then_some(int)
 }
 
+// Infinity is the same value in both widths. A finite value that overflows is
+// not, and neither is `NaN`, which the equality rejects.
 fn f64_to_f32(value: f64) -> Option<f32> {
-    if !value.is_finite() {
-        return None;
-    }
     #[expect(
         clippy::cast_possible_truncation,
         reason = "rejected unless the narrower value matches"
     )]
     let narrow = value as f32;
-    if !narrow.is_finite() {
-        return None;
-    }
     #[expect(clippy::float_cmp, reason = "exact means the same value, not a tolerance")]
     (f64::from(narrow) == value).then_some(narrow)
 }
@@ -339,6 +335,18 @@ mod tests {
             PgType::Double(Some(0.25)).convert(&Type::FLOAT4).unwrap(),
             PgType::Float(Some(0.25))
         );
+        assert_eq!(
+            PgType::Float(Some(f32::INFINITY)).convert(&Type::FLOAT8).unwrap(),
+            PgType::Double(Some(f64::INFINITY))
+        );
+        assert_eq!(
+            PgType::Double(Some(f64::INFINITY)).convert(&Type::FLOAT4).unwrap(),
+            PgType::Float(Some(f32::INFINITY))
+        );
+        assert_eq!(
+            PgType::Double(Some(f64::NEG_INFINITY)).convert(&Type::FLOAT4).unwrap(),
+            PgType::Float(Some(f32::NEG_INFINITY))
+        );
         assert_eq!(PgType::Double(Some(3.0)).convert(&Type::INT8).unwrap(), PgType::Int64(Some(3)));
         assert_eq!(
             PgType::Int64(Some(10)).convert(&Type::FLOAT8).unwrap(),
@@ -356,6 +364,8 @@ mod tests {
             (PgType::Int64(Some(i64::MAX)), &Type::FLOAT8, "an int64 does not convert to float8"),
             (PgType::Int32(Some(i32::MAX)), &Type::FLOAT4, "an int32 does not convert to float4"),
             (PgType::Double(Some(0.1)), &Type::FLOAT4, "a float64 does not convert to float4"),
+            (PgType::Double(Some(1e39)), &Type::FLOAT4, "a float64 does not convert to float4"),
+            (PgType::Double(Some(f64::NAN)), &Type::FLOAT4, "a float64 does not convert to float4"),
         ];
         for (value, ty, message) in refused {
             let err = value.convert(ty).expect_err(message);

@@ -118,7 +118,8 @@ async fn mismatched_types() -> Result<()> {
              $3::float8 AS f32_double, $4::float4 AS f64_real, \
              $5::float8 AS i64_double, $6::int8 AS f64_bigint, \
              $7::timestamptz AS naive_tz, $8::timestamp AS tz_naive, \
-             $9::bytea AS text_bytes, $10::text AS bytes_text"
+             $9::bytea AS text_bytes, $10::text AS bytes_text, \
+             $11::float8 AS f32_inf, $12::float4 AS f64_inf, $13::float4 AS f64_neg_inf"
                 .to_owned(),
             vec![
                 Value::Int32(Some(7)),
@@ -131,6 +132,9 @@ async fn mismatched_types() -> Result<()> {
                 Value::Timestamp(Some("2024-01-20T15:30:45+02:00".to_owned())),
                 Value::Str(Some("héllo".to_owned())),
                 Value::Binary(Some("héllo".as_bytes().to_vec())),
+                Value::Float(Some(f32::INFINITY)),
+                Value::Double(Some(f64::INFINITY)),
+                Value::Double(Some(f64::NEG_INFINITY)),
             ],
         )
         .await?;
@@ -147,6 +151,9 @@ async fn mismatched_types() -> Result<()> {
     assert_field(row, "tz_naive", &Value::Timestamp(Some("2024-01-20 13:30:45".to_owned())));
     assert_field(row, "text_bytes", &Value::Binary(Some("héllo".as_bytes().to_vec())));
     assert_field(row, "bytes_text", &Value::Str(Some("héllo".to_owned())));
+    assert_field(row, "f32_inf", &Value::Double(Some(f64::INFINITY)));
+    assert_field(row, "f64_inf", &Value::Float(Some(f32::INFINITY)));
+    assert_field(row, "f64_neg_inf", &Value::Float(Some(f32::NEG_INFINITY)));
     Ok(())
 }
 

@@ -217,7 +217,7 @@ Never `git commit`, `git push`, open or close a pull request, or delete a branch
 
 ## Issues
 
-An issue is written for the maintainer first and the implementer second. Read the `github-issues` skill, where you have it, before you create, edit or rewrite one. The comment rules under Code style apply to code, not to issue text.
+An issue is written for the maintainer first and the implementer second. Read the `issues-create` skill, where you have it, before you create, edit or rewrite one. The comment rules under Code style apply to code, not to issue text.
 
 - The glossary is omnia's [docs/glossary.md](https://github.com/augentic/omnia/blob/main/docs/glossary.md).
 - Until 1.0, a vulnerability is a public issue labelled `security`, fixed as an ordinary bug. A private advisory is only for a finding the maintainer chooses to embargo.

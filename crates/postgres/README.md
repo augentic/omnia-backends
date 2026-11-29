@@ -104,6 +104,9 @@ let client = Client::connect_with(options).await?;
 - `error_kinds` checks the kinds a guest can cause itself.
 - `terminated_backend` kills a pooled session on the server and checks that
   the next checkout replaces it.
+- `secret_params` binds a value to a query, a statement and a `batch`, and
+  checks that no line the backend or tokio-postgres logs carries it, at any
+  level.
 
 `sql_sql_db` drops the rows' tables (`batch_items`, `rollback_items`,
 `conversion_items`, `placeholder_items`, `transaction_items`, `value_items`)

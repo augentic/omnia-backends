@@ -1,6 +1,9 @@
 //! An address a transport operation dials, read the way git reads it: a path
 //! on this host, a host git dials over ssh or http(s), or neither, where a
-//! reading could name a host other than the one git dials.
+//! reading could name a host other than the one git dials. A log line prints
+//! an address without its user information, which can hold a token.
+
+use std::borrow::Cow;
 
 // What an address names as git dials it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +62,24 @@ impl<'a> Address<'a> {
             http: Some(url),
         })
     }
+}
+
+// The address without the `user[:password]@` git reads before the host of a
+// URL or an scp-like address. A remote's name and a path are returned whole.
+pub fn without_user_info(address: &str) -> Cow<'_, str> {
+    let rest = helper(address).map_or(address, |(_, rest)| rest);
+    let (start, authority) = match rest.split_once("://") {
+        Some((_, after)) => (address.len() - after.len(), authority(after)),
+        None => match (rest.find(':'), rest.find('/')) {
+            (Some(colon), slash) if slash.is_none_or(|slash| colon < slash) => {
+                (address.len() - rest.len(), &rest[..colon])
+            }
+            _ => return Cow::Borrowed(address),
+        },
+    };
+    authority.rfind('@').map_or(Cow::Borrowed(address), |at| {
+        Cow::Owned(format!("{}{}", &address[..start], &address[start + at + 1..]))
+    })
 }
 
 // git's own rule for `<helper>::<address>`: a run of URL scheme characters,

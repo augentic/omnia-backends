@@ -33,9 +33,12 @@ omnia-wasi-messaging.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
-# The live test (`tests/live.rs`) is a separate crate; it needs tokio's test
-# runtime features, which the library dependency does not enable.
+# Each suite under `tests/` is a separate crate; it needs tokio's test
+# runtime features, which the library dependency does not enable. The
+# `connect` suite reads what the backend logs off a `tracing-subscriber`
+# layer of its own.
 [dev-dependencies]
 omnia-test = { workspace = true, features = ["host"] }
 test-programs.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tracing-subscriber.workspace = true

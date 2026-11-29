@@ -55,7 +55,7 @@ MSRV: Rust 1.100
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `NATS_ADDR` | no | `demo.nats.io` | NATS server address |
+| `NATS_ADDR` | no | `demo.nats.io` | NATS server address. It takes no user name or password, and one that carries them is refused at startup: `NATS_JWT` and `NATS_SEED` sign in |
 | `NATS_TOPICS` | no | | Comma-separated subscription topics |
 | `NATS_TOPIC_PREFIX` | no | | Prefix prepended to every published and subscribed topic, and stripped from delivered subjects |
 | `NATS_JWT` | no | | JWT for authentication |
@@ -92,6 +92,14 @@ use omnia_nats::Client;
 let options = omnia_nats::ConnectOptions::load_env()?;
 let client = Client::connect_with(options).await?;
 ```
+
+## Tests
+
+[`tests/connect.rs`](tests/connect.rs) needs no server, so it runs in CI.
+`address_credentials` starts the backend with a `NATS_ADDR` carrying a
+password, then with two lists of servers, one carrying it in its second
+server and one in a first server with no scheme. It checks that each is
+refused and that no log line or span field carries the password.
 
 ## Live tests
 

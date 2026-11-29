@@ -37,3 +37,4 @@ webpki-roots = { version = "1.0.12", default-features = false }
 omnia-test = { workspace = true, features = ["host"] }
 test-programs.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tracing-subscriber.workspace = true

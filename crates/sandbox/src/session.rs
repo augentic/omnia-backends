@@ -171,6 +171,7 @@ impl Session {
             session: self.clone(),
             inner,
             ready: None,
+            log_output: false,
         })
     }
 }
@@ -235,6 +236,7 @@ pub struct Command {
     session: Session,
     inner: tokio::process::Command,
     ready: Option<&'static str>,
+    log_output: bool,
 }
 
 impl Command {
@@ -270,18 +272,31 @@ impl Command {
         self
     }
 
+    /// Sets whether [`spawn`](Self::spawn) logs what the program writes, which is off by default.
+    ///
+    /// What a program writes can carry what it read, a file or a credential
+    /// among them. With it on, each line on stdout and stderr is logged at
+    /// DEBUG, and stderr's last lines are kept as the child's tail. Off, the
+    /// lines are read and dropped. [`output`](Self::output) logs nothing
+    /// either way.
+    pub const fn log_output(&mut self, on: bool) -> &mut Self {
+        self.log_output = on;
+        self
+    }
+
     /// Spawns the program as a supervised [`Child`].
     ///
     /// - The child reads nothing on stdin.
-    /// - Its stdout is drained to DEBUG.
-    /// - Its stderr is logged at DEBUG and kept as the child's tail.
+    /// - Its stdout is drained, and its stderr read for the ready line.
+    /// - Under [`log_output`](Self::log_output), both are logged at DEBUG,
+    ///   and stderr's last lines are kept as the child's tail.
     /// - The session lives as long as the process.
     ///
     /// # Errors
     ///
     /// Returns an error when the process cannot be spawned.
     pub fn spawn(self) -> Result<Child> {
-        Child::spawn(self.inner, self.session, self.ready)
+        Child::spawn(self.inner, self.session, self.ready, self.log_output)
     }
 
     /// Runs the program once and captures what it wrote.
@@ -314,6 +329,7 @@ impl fmt::Debug for Command {
         f.debug_struct("Command")
             .field("session", &self.session)
             .field("ready", &self.ready)
+            .field("log_output", &self.log_output)
             .finish_non_exhaustive()
     }
 }

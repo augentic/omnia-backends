@@ -90,7 +90,7 @@ impl Client {
         &self, request: &Request, tool_host: &Arc<dyn ToolHost>,
     ) -> Result<Answer, Unanswered> {
         let (lease, turn) = self.stage(request, tool_host).await.map_err(Unanswered::settled)?;
-        Agent::complete(lease, turn, Arc::clone(tool_host), self.deadlines).await
+        Agent::complete(lease, turn, Arc::clone(tool_host), self.deadlines, self.log_content).await
     }
 
     // The session and the turn come before the slot, so a bad workspace or

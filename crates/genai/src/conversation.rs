@@ -29,6 +29,8 @@ use jsonschema::Validator;
 use omnia_wasi_model::{Answer, Budget, Exhausted, Format, ToolTurn, Transcript, Usage};
 use serde_json::Value;
 use tokio::time::timeout;
+use tracing::Dispatch;
+use tracing::instrument::WithSubscriber as _;
 
 use crate::observe::{Completion, Phase, Timeout};
 use crate::request::PreparedRequest;
@@ -64,11 +66,13 @@ pub struct Conversation {
     nudged: bool,
     transcript: Transcript,
     completion: Completion,
+    log_content: bool,
 }
 
 impl Conversation {
     pub fn new(
         client: genai::Client, request: PreparedRequest, tools: Tools, budgets: Budgets,
+        log_content: bool,
     ) -> Self {
         let PreparedRequest {
             model,
@@ -98,6 +102,7 @@ impl Conversation {
             nudged: false,
             transcript: Transcript::default(),
             completion,
+            log_content,
         }
     }
 
@@ -154,7 +159,9 @@ impl Conversation {
                     %fault,
                     "the reply is off the shape asked for; nudging under JSON mode"
                 );
-                tracing::trace!(nudge = %prompt, "nudge turn");
+                if self.log_content {
+                    tracing::trace!(nudge = %prompt, "nudge turn");
+                }
                 self.chat = mem::take(&mut self.chat)
                     .append_message(ChatMessage::assistant(candidate))
                     .append_message(ChatMessage::user(prompt));
@@ -179,7 +186,9 @@ impl Conversation {
                         candidate_bytes = candidate.len(),
                         "check rejected the candidate"
                     );
-                    tracing::trace!(%correction, "correction turn");
+                    if self.log_content {
+                        tracing::trace!(%correction, "correction turn");
+                    }
                     self.nudged = false;
                     self.chat = mem::take(&mut self.chat)
                         .append_message(ChatMessage::assistant(candidate))
@@ -232,8 +241,7 @@ impl Conversation {
     ) -> Result<ChatResponse> {
         let mut waits = TRANSPORT_RETRY_WAITS.iter();
         loop {
-            let error = match self.client.exec_chat(&self.model, chat.clone(), Some(options)).await
-            {
+            let error = match self.provider_call(chat.clone(), options).await {
                 Ok(response) => return Ok(response),
                 Err(error) => error,
             };
@@ -255,6 +263,16 @@ impl Conversation {
             );
             tokio::time::sleep(*wait).await;
         }
+    }
+
+    // The genai library prints each reply whole at TRACE and has no setting
+    // to stop it, so unless content is logged, every line and span raised
+    // while the call is polled is discarded.
+    async fn provider_call(
+        &self, chat: ChatRequest, options: &ChatOptions,
+    ) -> genai::Result<ChatResponse> {
+        let call = self.client.exec_chat(&self.model, chat, Some(options));
+        if self.log_content { call.await } else { call.with_subscriber(Dispatch::none()).await }
     }
 
     fn round_request(&self) -> (ChatRequest, ChatOptions) {

@@ -4,6 +4,7 @@ mod blobstore;
 mod keyvalue;
 mod messaging;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +45,11 @@ impl Connect for Client {
             options.jwt.is_some() == options.seed.is_some(),
             "NATS_JWT and NATS_SEED must be set together"
         );
+        ensure!(
+            !carries_credentials(&options.address),
+            "NATS_ADDR carries a user name or password, which were never used to sign in: \
+             remove them, and sign in with NATS_JWT and NATS_SEED"
+        );
         let kv_buckets = keyvalue::Buckets::declare(options.buckets)?;
         let mut nats_opts = async_nats::ConnectOptions::new();
 
@@ -72,11 +78,21 @@ impl Connect for Client {
     }
 }
 
+// async-nats never signs in with an address's user information, and prints
+// the address whole as it dials, wherever in a list of servers that
+// information sits. A NATS address needs an `@` for nothing else.
+fn carries_credentials(address: &str) -> bool {
+    address.contains('@')
+}
+
 /// Connection options for the NATS backend.
 #[derive(Clone, FromEnv)]
 #[env(crate = omnia)]
 pub struct ConnectOptions {
     /// NATS server address.
+    ///
+    /// It carries no user name or password: [`jwt`](Self::jwt) and
+    /// [`seed`](Self::seed) sign in.
     #[env(from = "NATS_ADDR", default = "demo.nats.io")]
     pub address: String,
     /// Optional topics for subscription mode.
@@ -105,7 +121,7 @@ pub struct ConnectOptions {
 impl fmt::Debug for ConnectOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectOptions")
-            .field("address", &self.address)
+            .field("address", &without_user_info(&self.address))
             .field("topics", &self.topics)
             .field("topic_prefix", &self.topic_prefix)
             .field("jwt", &self.jwt.as_ref().map(|_| "<redacted>"))
@@ -114,4 +130,16 @@ impl fmt::Debug for ConnectOptions {
             .field("buckets", &self.buckets)
             .finish()
     }
+}
+
+// The address without everything up to its last `@`, where a URL's user
+// information ends, keeping a scheme that comes before any `@`. The span
+// prints it before the address is checked, so a list of servers is cut the
+// same way, whichever of them carries user information.
+fn without_user_info(address: &str) -> Cow<'_, str> {
+    let (Some(first), Some(last)) = (address.find('@'), address.rfind('@')) else {
+        return Cow::Borrowed(address);
+    };
+    let start = address.find("://").filter(|&scheme| scheme < first).map_or(0, |scheme| scheme + 3);
+    Cow::Owned(format!("{}{}", &address[..start], &address[last + 1..]))
 }

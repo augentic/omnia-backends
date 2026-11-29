@@ -148,6 +148,7 @@ socket the server is closing.
 | `GENAI_MAX_TOKENS` | no | `32768` | Tokens one reply of the model may decode in one round where the request names no `max_tokens` of its own; the tool calls of a reply cut there are refused, not run |
 | `GENAI_TIMEOUT_SECS` | no | `600` | Absolute cap in seconds on one reply of the model, tool rounds included, before the completion is ended as `exhausted` |
 | `GENAI_SHELL_TIMEOUT_SECS` | no | `600` | Seconds one `shell` command may run before it is killed |
+| `GENAI_LOG_CONTENT` | no | `false` | Log what a model reads, writes and runs, as [Observability](#observability) lists |
 | `OPENAI_API_KEY` | per provider | | `OpenAI` API key, read by genai from the ambient environment |
 | `ANTHROPIC_API_KEY` | per provider | | Anthropic API key |
 | `GEMINI_API_KEY` | per provider | | Gemini API key |
@@ -254,12 +255,27 @@ the `omnia-cursor` backend's log has.
 - `in progress` (INFO) every 15s while a completion is open: `elapsed_s`,
   `round`, `tool_calls`, `silent_s`, and what it is `waiting` on — the
   model, a tool by name, the shell, or the guest's check.
-- `tool call` / `tool call completed` (DEBUG) with a `subject`: a `read` or
-  `list` path, or a command's first line with the lend spelled `./`; the
+- `tool call` / `tool call completed` (DEBUG), naming the tool; the
   completed line adds `result_bytes`, `duration_ms`, and `exit` on a `shell`
-  command. The arguments whole at TRACE under the target
-  `omnia_genai::tools`, so `RUST_LOG=omnia_genai=debug,omnia_genai::tools=trace`
+  command.
+
+What a model reads, writes and runs can hold the files a guest lends and
+the credentials a model reads, so no log level prints it unless
+`GENAI_LOG_CONTENT` is on. With it off, the backend discards every line the
+[`genai`](https://crates.io/crates/genai) library and its HTTP client log
+during a call, warnings and errors included, since the library prints each
+reply whole at TRACE. A call that fails still reaches the guest as an
+error, and the `completion` line still reports it. With it on, those lines
+are kept, and the backend also logs:
+
+- A `subject` on each tool call's lines: a `read` or `list` path, or a
+  command's first line with the lend spelled `./`.
+- Each tool call's arguments whole at TRACE under the target
+  `omnia_genai::tools`, so
+  `GENAI_LOG_CONTENT=true RUST_LOG=omnia_genai=debug,omnia_genai::tools=trace`
   reads them without the rest of the trace.
+- The nudge for a reply off the shape asked for, and a guest check's
+  correction, at TRACE.
 
 ## Usage
 

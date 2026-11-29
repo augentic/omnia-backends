@@ -10,7 +10,8 @@ mod support;
 use omnia_cursor::ConnectOptions;
 use omnia_test::host::scratch;
 use serde_json::json;
-use support::fake_bridge::{self, Codec, Config, Fault, History as _, Point, Rpc, Spawnable};
+use support::capture::Captured;
+use support::fake_bridge::{self, Codec, Config, Fault, History as _, Log, Point, Rpc, Spawnable};
 use support::harness::{
     await_gone, connect, options, run_guest, run_guest_lending, run_guest_over, sole_agent,
     spawning,
@@ -162,11 +163,17 @@ async fn model_check_accepted() {
     assert!(log.saw(Rpc::Send)[0].text("text").contains("judge this"));
 }
 
+// The rejected candidate's findings carry a marker the correction quotes. A
+// first client, with `log_content` off, logs the rejection without it; a
+// second, with it on, logs the correction whole.
 #[tokio::test]
 async fn model_check_corrected() {
-    let fake = Spawnable::new(&Config::replies([FAIL, PASS]));
-    let client = spawning(&fake, 1).await;
-    run_guest(test_programs::MODEL_CHECK_CORRECTED, &[], &client).await;
+    const SECRET: &str = "omniaCheckSecret42";
+    let rejected = format!(r#"{{"findings":["{SECRET}"],"verdict":"fail"}}"#);
+    let captured = Captured::install();
+    let fake = Spawnable::new(&Config::replies([rejected.as_str(), PASS]));
+    let quiet = spawning(&fake, 1).await;
+    run_guest(test_programs::MODEL_CHECK_CORRECTED, &[], &quiet).await;
     await_gone(&fake).await;
 
     let log = fake.log();
@@ -181,8 +188,28 @@ async fn model_check_corrected() {
     let sends = log.saw(Rpc::Send);
     let correction = sends[1].text("text");
     assert!(correction.starts_with("## Previous answer (rejected)\n\n"), "{correction}");
-    assert!(correction.contains(FAIL), "{correction}");
+    assert!(correction.contains(&rejected), "{correction}");
     assert!(correction.contains("## Findings\n\nverdict must be `pass`"), "{correction}");
+    let events = captured.events();
+    let rejection = |event: &String| event.contains("message=check rejected the candidate");
+    assert!(events.iter().any(rejection), "{events:#?}");
+    for event in &events {
+        assert!(!event.contains(SECRET), "the correction reached a log line: {event}");
+    }
+
+    let logged = connect(ConnectOptions {
+        log_content: true,
+        ..options(1)
+    })
+    .await;
+    run_guest(test_programs::MODEL_CHECK_CORRECTED, &[], &logged).await;
+    await_gone(&fake).await;
+    let events = captured.events();
+    let correction_line = |event: &&String| event.contains("message=correction turn");
+    assert!(
+        events.iter().filter(correction_line).any(|event| event.contains(SECRET)),
+        "the correction was logged: {events:#?}"
+    );
 }
 
 #[tokio::test]
@@ -256,15 +283,19 @@ async fn model_check_exhausted() {
     );
 }
 
-// One tool-calling completion in `codec`: the fake's `CallCustomTool` reached
-// the client's endpoint with the URL and token the process was started with.
+// One tool-calling completion in `codec`.
 async fn tool_roundtrip(codec: Codec) {
     let fake = Spawnable::new(&Config::tool("lookup").codec(codec));
     let client = spawning(&fake, 1).await;
     run_guest(test_programs::MODEL_TOOL_ROUNDTRIP, &[], &client).await;
     await_gone(&fake).await;
+    called_back(&fake.log());
+}
 
-    let log = fake.log();
+// The fake's one process advertised the guest's tool, and its one
+// `CallCustomTool` reached the client's endpoint with the URL and token the
+// process was started with.
+fn called_back(log: &Log) {
     let workers = log.workers();
     assert_eq!(workers.len(), 1);
     assert_eq!(
@@ -281,9 +312,39 @@ async fn tool_roundtrip(codec: Codec) {
     assert_eq!(sequence, [Rpc::CreateAgent, Rpc::Send, Rpc::CloseAgent, Rpc::DeleteAgent]);
 }
 
+// The call's arguments carry a marker. A first client, with `log_content`
+// off, logs the call without them; a second, with it on, logs them.
 #[tokio::test]
 async fn model_tool_roundtrip() {
-    tool_roundtrip(Codec::Json).await;
+    const SECRET: &str = "omniaToolSecret42";
+    let captured = Captured::install();
+    let args = json!({ "query": SECRET });
+    let fake = Spawnable::new(&Config::tool("lookup").args(args.clone()));
+    let args = args.to_string();
+
+    let quiet = spawning(&fake, 1).await;
+    run_guest(test_programs::MODEL_TOOL_ROUNDTRIP, &[&args], &quiet).await;
+    await_gone(&fake).await;
+    called_back(&fake.log());
+    let events = captured.events();
+    assert!(events.iter().any(|event| event.contains("message=tool call ")), "{events:#?}");
+    for event in &events {
+        assert!(!event.contains(SECRET), "the call's arguments reached a log line: {event}");
+    }
+
+    let logged = connect(ConnectOptions {
+        log_content: true,
+        ..options(1)
+    })
+    .await;
+    run_guest(test_programs::MODEL_TOOL_ROUNDTRIP, &[&args], &logged).await;
+    await_gone(&fake).await;
+    let events = captured.events();
+    let args_line = |event: &&String| event.contains("message=tool call args");
+    assert!(
+        events.iter().filter(args_line).any(|event| event.contains(SECRET)),
+        "the call's arguments were logged: {events:#?}"
+    );
 }
 
 #[tokio::test]

@@ -59,6 +59,7 @@ pub struct Agent {
     // A tool the stream has shown starting. `follow` drops its log when the
     // run fails, and whether to restart is decided from that failure.
     tools_started: bool,
+    log_content: bool,
 }
 
 impl Agent {
@@ -66,12 +67,13 @@ impl Agent {
     // Drop ends the run, never the delete; opening failures are `opening`
     pub async fn complete(
         lease: Lease, turn: Turn, tool_host: Arc<dyn ToolHost>, deadlines: Deadlines,
+        log_content: bool,
     ) -> Result<Answer, Unanswered> {
         // drop cancels the run
         let cancel = CancellationToken::new();
         let _cancel_on_drop = cancel.clone().drop_guard();
 
-        let run = Self::run(lease, turn, tool_host, deadlines, cancel);
+        let run = Self::run(lease, turn, tool_host, deadlines, log_content, cancel);
         let task = tokio::spawn(run.instrument(Span::current()));
         task.await.unwrap_or_else(|panicked| {
             let error =
@@ -85,9 +87,9 @@ impl Agent {
     // reopens only once the process is gone
     async fn run(
         lease: Lease, turn: Turn, tool_host: Arc<dyn ToolHost>, deadlines: Deadlines,
-        cancel: CancellationToken,
+        log_content: bool, cancel: CancellationToken,
     ) -> Result<Answer, Unanswered> {
-        let created = Self::create(lease, turn, tool_host, deadlines, cancel).await;
+        let created = Self::create(lease, turn, tool_host, deadlines, log_content, cancel).await;
         let mut agent = created.map_err(Unanswered::opening)?;
         let result = agent.rounds().await;
         agent.settle().await;
@@ -99,7 +101,7 @@ impl Agent {
     // `CreateAgent`, bounded by inactivity window and worker exit
     async fn create(
         lease: Lease, turn: Turn, tool_host: Arc<dyn ToolHost>, deadlines: Deadlines,
-        cancel: CancellationToken,
+        log_content: bool, cancel: CancellationToken,
     ) -> Result<Self> {
         let mut completion = Completion::from(&turn);
         let Turn { agent, prompt } = turn;
@@ -147,6 +149,7 @@ impl Agent {
             completion,
             route,
             tools_started: false,
+            log_content,
         })
     }
 
@@ -205,7 +208,9 @@ impl Agent {
                         candidate_bytes = candidate.len(),
                         "check rejected the candidate"
                     );
-                    tracing::trace!(%correction, "correction turn");
+                    if self.log_content {
+                        tracing::trace!(%correction, "correction turn");
+                    }
 
                     // the session persists, so the correction becomes the prompt
                     prompt = correction;
@@ -279,7 +284,7 @@ impl Agent {
         &mut self, mut stream: RunStream, activity: &watch::Sender<Activity>,
         mut deadline: Pin<&mut impl Future<Output = Failure>>,
     ) -> Result<Response> {
-        let mut log = EventLog::new(self.handle.operation.cwd.clone());
+        let mut log = EventLog::new(self.handle.operation.cwd.clone(), self.log_content);
         let mut outcome: Option<RunStreamResult> = None;
         let mut progress = interval_at(Instant::now() + PROGRESS, PROGRESS);
 

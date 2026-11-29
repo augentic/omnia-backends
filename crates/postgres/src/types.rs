@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fmt;
 
 use anyhow::{Context as _, anyhow};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -8,7 +9,7 @@ use tokio_postgres::types::{IsNull, Json, ToSql, Type, to_sql_checked};
 pub type ParamRef<'a> = &'a (dyn ToSql + Sync);
 
 // An `omnia:sql` `Value` as a `ToSql` parameter.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub enum PgType {
     Int32(Option<i32>),
     Int64(Option<i64>),
@@ -111,6 +112,33 @@ impl PgType {
             Self::Timestamp(_) => "a timestamp",
             Self::TimestampTz(_) => "a timestamp with a time zone",
             Self::Binary(_) => "binary",
+        }
+    }
+}
+
+// A value prints as its type alone: tokio-postgres logs each parameter's
+// `Debug`, and a value may be a secret.
+impl fmt::Debug for PgType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Int32(_) => "Int32",
+            Self::Int64(_) => "Int64",
+            Self::Uint32(_) => "Uint32",
+            Self::Float(_) => "Float",
+            Self::Double(_) => "Double",
+            Self::Text(_) => "Text",
+            Self::Bool(_) => "Bool",
+            Self::Date(_) => "Date",
+            Self::Time(_) => "Time",
+            Self::Timestamp(_) => "Timestamp",
+            Self::TimestampTz(_) => "TimestampTz",
+            Self::Binary(_) => "Binary",
+        };
+        let mut tuple = f.debug_tuple(name);
+        if self.is_null() {
+            tuple.field(&None::<()>).finish()
+        } else {
+            tuple.finish_non_exhaustive()
         }
     }
 }

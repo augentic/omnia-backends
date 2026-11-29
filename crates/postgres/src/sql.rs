@@ -106,7 +106,7 @@ impl Connection for PostgresConnection {
     }
 
     fn execute(&self, sql: String, params: Vec<Value>) -> FutureResult<u64> {
-        tracing::debug!("execute: {sql}, params: {params:?}");
+        tracing::debug!("execute: {sql}, {} params", params.len());
         let session = Arc::clone(&self.0);
 
         async move {
@@ -248,7 +248,7 @@ fn refs(params: &[PgType]) -> Vec<ParamRef<'_>> {
 async fn fetch(
     session: Arc<RwLock<Object>>, sql: String, params: Vec<Value>,
 ) -> anyhow::Result<ResultSet> {
-    tracing::debug!("query: {sql}, params: {params:?}");
+    tracing::debug!("query: {sql}, {} params", params.len());
     let params = into_params(&params, "the query")?;
     let session = session.read_owned().await;
     let (statement, params) = prepare(&*session, &sql, params, "the query").await?;

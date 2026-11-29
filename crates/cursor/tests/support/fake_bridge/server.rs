@@ -426,7 +426,7 @@ impl Server {
             Script::Replies(replies) => Outcome::Finished(
                 replies.get(run.round).or_else(|| replies.last()).cloned().unwrap_or_default(),
             ),
-            Script::Tool { name, args, codec } => self.call_tool(run, name, args, *codec).await,
+            Script::Tool { name, args, codec } => self.call_tool(run, tx, name, args, *codec).await,
             Script::Paced {
                 every_ms,
                 frames,
@@ -481,10 +481,15 @@ impl Server {
         }
     }
 
-    async fn call_tool(&self, run: &Run, name: &str, args: &Value, codec: Codec) -> Outcome {
+    async fn call_tool(
+        &self, run: &Run, tx: &mut Sender<Bytes, BoxError>, name: &str, args: &Value, codec: Codec,
+    ) -> Outcome {
         let Some(callback) = &self.callback else {
             return Outcome::Failed("no --tool-callback-url to call the tool through".to_owned());
         };
+        if tx.send_data(envelope(0, &custom_tool_call(run, name, args, None))).await.is_err() {
+            return Outcome::Cancelled;
+        }
         let (content_type, body) = match codec {
             Codec::Json => (
                 "application/json",
@@ -547,6 +552,10 @@ impl Server {
                 .and_then(|response| response.result)
                 .map_or(Value::Null, |fields| struct_to_value(&fields)),
         };
+        let completed = custom_tool_call(run, name, args, Some(&result));
+        if tx.send_data(envelope(0, &completed)).await.is_err() {
+            return Outcome::Cancelled;
+        }
         Outcome::Finished(answer_from(&result))
     }
 
@@ -674,6 +683,22 @@ fn answer_from(result: &Value) -> String {
         (Some(object), Some(value)) if object.len() == 1 => value.to_string(),
         _ => result.to_string(),
     }
+}
+
+// A `tool_call` frame for the custom tool `name` as the bridge spells one:
+// under `mcp`, with the tool's own name and arguments inside `args`. It is
+// running until it carries a result.
+fn custom_tool_call(run: &Run, name: &str, args: &Value, result: Option<&Value>) -> Value {
+    let mut message = json!({
+        "agent_id": run.agent, "run_id": run.id,
+        "call_id": format!("{}-call", run.id),
+        "name": "mcp", "args": { "toolName": name, "args": args },
+        "status": if result.is_some() { "completed" } else { "running" },
+    });
+    if let Some(result) = result {
+        message["result"] = result.clone();
+    }
+    json!({ "sdkMessage": { "type": "tool_call", "message": message } })
 }
 
 pub fn write_markers() {

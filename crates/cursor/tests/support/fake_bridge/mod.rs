@@ -144,7 +144,8 @@ pub enum Script {
     Echo,
     /// `Send` number n on an agent is answered with `replies[n]`; the last reply repeats.
     Replies(Vec<String>),
-    /// POST `CallCustomTool` for `name` to the callback endpoint and answer with its result.
+    /// Show a `tool_call` for `name` running, POST `CallCustomTool` for it to the callback
+    /// endpoint, show it completed, and answer with its result.
     Tool { name: String, args: Value, codec: Codec },
     /// One activity frame every `every_ms` for `frames` frames, then finish as `Echo` or hang.
     Paced { every_ms: u64, frames: usize, then: Then },
@@ -210,6 +211,15 @@ impl Config {
     pub const fn codec(mut self, codec: Codec) -> Self {
         if let Script::Tool { codec: current, .. } = &mut self.script {
             *current = codec;
+        }
+        self
+    }
+
+    /// The tool script's arguments.
+    #[must_use]
+    pub fn args(mut self, args: Value) -> Self {
+        if let Script::Tool { args: current, .. } = &mut self.script {
+            *current = args;
         }
         self
     }

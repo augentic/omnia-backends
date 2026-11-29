@@ -32,6 +32,7 @@ pub struct Client {
     api_key: Option<String>,
     pool: Arc<Pool>,
     max_tool_calls: u32,
+    log_content: bool,
 }
 
 impl std::fmt::Debug for Client {
@@ -40,6 +41,7 @@ impl std::fmt::Debug for Client {
             .field("deadlines", &self.deadlines)
             .field("model", &self.model)
             .field("max_tool_calls", &self.max_tool_calls)
+            .field("log_content", &self.log_content)
             .field("pool", &self.pool)
             .finish_non_exhaustive()
     }
@@ -56,8 +58,13 @@ impl Connect for Client {
         ensure!(options.max_agents > 0, "max_agents must be greater than 0");
         ensure!(options.max_tool_calls > 0, "max_tool_calls must be greater than 0");
 
-        let pool =
-            Pool::connect(options.max_agents, &options.backend_url, options.shell_roots).await?;
+        let pool = Pool::connect(
+            options.max_agents,
+            &options.backend_url,
+            options.shell_roots,
+            options.log_content,
+        )
+        .await?;
 
         Ok(Self {
             deadlines: Deadlines {
@@ -68,6 +75,7 @@ impl Connect for Client {
             api_key,
             pool: Arc::new(pool),
             max_tool_calls: options.max_tool_calls,
+            log_content: options.log_content,
         })
     }
 }
@@ -111,6 +119,17 @@ pub struct ConnectOptions {
     /// own rules and to nothing of the deployment's.
     #[env(from = "CURSOR_SHELL_ROOTS", default = "", with = omnia::env::paths)]
     pub shell_roots: Vec<PathBuf>,
+    /// Whether the logs show what a model reads, writes and runs, which is off by default.
+    ///
+    /// That content can hold the files a guest lends and the credentials a
+    /// model reads. Off, a tool call's lines keep the tool's name and the
+    /// size of its result. On, the backend also logs:
+    ///
+    /// - Each tool call's subject at DEBUG, and its whole arguments at TRACE.
+    /// - The head of each bridge frame, and a guest check's correction, at TRACE.
+    /// - Each line the bridge writes, at DEBUG.
+    #[env(from = "CURSOR_LOG_CONTENT", default = "false")]
+    pub log_content: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

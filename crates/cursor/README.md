@@ -68,6 +68,7 @@ A full guest + runtime demo lives in [`examples/cursor`](../../examples/cursor).
 | `CURSOR_MAX_AGENTS` | `8` | Agents live at once, each on its own worker; further completions queue |
 | `CURSOR_MAX_TOOL_CALLS` | `128` | Guest tool calls one completion may make before it ends as `exhausted` |
 | `CURSOR_SHELL_ROOTS` | — | Directories (`:`-separated) a lend may sit beneath to run with the `shell` tool and carry a worker grant; a lend elsewhere reads alone |
+| `CURSOR_LOG_CONTENT` | `false` | Log what a model reads, writes and runs, as [Observability](#observability) lists |
 
 The Cursor backend the relay forwards to is `ConnectOptions::backend_url`, `https://api2.cursor.sh` under `connect`, and set in code alone: a host's `CURSOR_BACKEND_URL` is Cursor's own variable, which the client neither reads nor lets reach a worker.
 
@@ -112,8 +113,16 @@ Everything a completion logs sits under its `complete` span (`n`, `model`, `form
 
 - `completion started` (DEBUG) / `completion` (INFO on an answer, WARN otherwise), with phase buckets `opening_ms`, `tool_ms`, `model_ms`, `check_ms`, `thinking_ms`, and token counts.
 - `in progress` (INFO) every 15s while a run is open: `elapsed_s`, `frames`, `tool_calls`, `silent_s`, and what it is `waiting` on.
-- `tool call` / `tool call completed` (DEBUG) with a `subject`: a path, a pattern, or a command's first line, every `<cwd>/` in it spelled `./`. The arguments whole at TRACE under the target `omnia_cursor::tools`, so `RUST_LOG=omnia_cursor=debug,omnia_cursor::tools=trace` reads them without the stream's frames.
-- Worker exit at WARN with `pid`, `uptime_ms`, `status`; its stderr tail at DEBUG only, since it is untrusted subprocess output.
+- `tool call` / `tool call completed` (DEBUG), naming the tool, and on completion the size of its result.
+- `frame` (TRACE), naming the kind of each frame from the bridge.
+- Worker exit at WARN with `pid`, `uptime_ms`, `status`.
+
+What a model reads, writes and runs can hold the files a guest lends and the credentials a model reads, so no log level prints it unless `CURSOR_LOG_CONTENT` is on. With it on, the backend also logs:
+
+- A `subject` on each tool call's lines: a path, a pattern, or a command's first line, every `<cwd>/` in it spelled `./`.
+- Each tool call's arguments whole at TRACE under the target `omnia_cursor::tools`, so `CURSOR_LOG_CONTENT=true RUST_LOG=omnia_cursor=debug,omnia_cursor::tools=trace` reads them without the stream's frames.
+- The first 600 characters of each frame, and a guest check's correction, at TRACE.
+- Each line the worker writes, and its stderr tail when it exits, at DEBUG.
 
 ## Tests
 

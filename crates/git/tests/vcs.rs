@@ -20,6 +20,7 @@ use omnia::{ExitStatus, Grants, GuestEntry, Mount};
 use omnia_git::Client;
 use omnia_test::host::{Backends, Deployment, Scratch, scratch};
 use omnia_wasi_vcs::WasiVcs;
+use support::capture::Captured;
 use support::{Dial, Hermetic};
 
 // Every guest program in `crates/test-programs` must have a matching test
@@ -457,14 +458,24 @@ async fn vcs_planted() {
 
 #[tokio::test]
 async fn vcs_refusals() {
+    const SECRET: &str = "omniaGitSecret42";
+    let captured = Captured::install();
     let git = Hermetic::new();
     let (origin, url) = git.bare("origin.git");
     let missing = format!("file://{}", git.path("origins/missing.git").display());
-    let unanswered = "https://127.0.0.1:1/x.git".to_owned();
+    let unanswered = format!("https://omnia:{SECRET}@127.0.0.1:1/x.git");
     let scratch = scratch();
     let arguments = vec![url, missing, unanswered];
     run(&git, &scratch, test_programs::VCS_REFUSALS, arguments, [git.origins()]).await;
     let at = |name: &str| scratch.path().join(name);
+
+    // the unanswered URL reached the backend's lines without its password
+    let lines = captured.lines();
+    let named = lines.iter().filter(|line| line.contains("https://127.0.0.1:1/x.git"));
+    assert_eq!(named.count(), 4, "clone, fetch, push and bookmark: {lines:#?}");
+    for line in &lines {
+        assert!(!line.contains(SECRET), "the password reached a log line: {line}");
+    }
 
     // nothing refused reached the repository
     assert_eq!(git.git(&at("repo"), &["rev-list", "--count", "HEAD"]), "1");

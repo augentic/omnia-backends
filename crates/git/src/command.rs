@@ -29,7 +29,7 @@ use omnia_wasi_vcs::Place;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessSession};
 use tokio::process::Command;
 
-pub use self::address::Address;
+pub use self::address::{Address, without_user_info};
 pub use self::frozen::Frozen;
 pub use self::host::Host;
 pub use self::pins::{Listing, Pins};

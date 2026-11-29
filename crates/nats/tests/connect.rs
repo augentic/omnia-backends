@@ -8,18 +8,23 @@ use omnia::Connect as _;
 use omnia_nats::{Client, ConnectOptions};
 use support::Captured;
 
-// The address names a port nothing answers, so a client that dialled would
-// print it as it failed there instead.
+// Each address names a server nothing answers, so a client that dialled would
+// print it as it failed there instead. async-nats reads the list as one
+// address, whose path holds the second server's password.
 #[tokio::test]
 async fn address_credentials() {
     const SECRET: &str = "omniaNatsSecret42";
     let captured = Captured::install();
-    let address = format!("nats://omnia:{SECRET}@127.0.0.1:1");
-    let options = ConnectOptions::load_from(|name| (name == "NATS_ADDR").then(|| address.clone()))
-        .expect("the options load");
-
-    let err = Client::connect_with(options).await.expect_err("an address with a password connects");
-    assert!(format!("{err:#}").contains("NATS_ADDR"), "{err:#}");
+    let single = format!("nats://omnia:{SECRET}@127.0.0.1:1");
+    let listed = format!("nats://127.0.0.1,nats://omnia:{SECRET}@127.0.0.1:1");
+    for address in [single, listed] {
+        let options =
+            ConnectOptions::load_from(|name| (name == "NATS_ADDR").then(|| address.clone()))
+                .expect("the options load");
+        let err =
+            Client::connect_with(options).await.expect_err("an address with a password connects");
+        assert!(format!("{err:#}").contains("NATS_ADDR"), "{address}: {err:#}");
+    }
 
     let records = captured.records();
     let span = records.iter().find(|record| record.starts_with("connect_with: "));

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use async_nats::{AuthError, ServerAddr, jetstream};
+use async_nats::{AuthError, jetstream};
 use omnia::{Connect, FromEnv};
 use tracing::instrument;
 
@@ -78,12 +78,12 @@ impl Connect for Client {
     }
 }
 
-// async-nats parses a user name and password from an address, prints them as
-// it dials, and never signs in with them.
+// async-nats never signs in with an address's user information, and prints
+// the address whole as it dials. It reads a list of servers as one address,
+// so a later server's user information can land in the path rather than the
+// user name. Anything the printed form would cut is refused.
 fn carries_credentials(address: &str) -> bool {
-    address
-        .parse::<ServerAddr>()
-        .is_ok_and(|address| address.username().is_some() || address.password().is_some())
+    without_user_info(address) != address
 }
 
 /// Connection options for the NATS backend.

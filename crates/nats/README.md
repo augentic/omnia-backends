@@ -97,8 +97,9 @@ let client = Client::connect_with(options).await?;
 
 [`tests/connect.rs`](tests/connect.rs) needs no server, so it runs in CI.
 `address_credentials` starts the backend with a `NATS_ADDR` carrying a
-password, and checks that it is refused and that no log line or span field
-carries the password.
+password, then with a list of servers whose second carries it. It checks
+that each is refused and that no log line or span field carries the
+password.
 
 ## Live tests
 

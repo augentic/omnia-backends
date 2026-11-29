@@ -42,6 +42,16 @@ Pairs with omnia 0.39.x.
 - `omnia-kafka` commits past a record the guest rejects, and counts it as
   `discarded_messages{reason="rejected"}`, where it ended the consumer
   ([#199](https://github.com/augentic/omnia-backends/issues/199)).
+- `omnia-kafka` requires `KAFKA_CONSUMER_GROUP` whenever `KAFKA_TOPICS` is
+  set, where an unset one joined `wrt-kafka-consumer`
+  ([#215](https://github.com/augentic/omnia-backends/issues/215)):
+  - `ConsumerOptions::group_id` is an `Option<String>`, and
+    `Client::connect_with` refuses one that is `None` or blank;
+  - a service that ran on the default keeps its place by setting
+    `KAFKA_CONSUMER_GROUP=wrt-kafka-consumer`, and where several shared
+    it, at most one keeps that name;
+  - a newly named group starts at the end of each partition, so it skips
+    the records already waiting.
 - `omnia-nats` refuses a `NATS_ADDR` that carries a user name or password,
   which async-nats never sent. Sign in with `NATS_JWT` and `NATS_SEED`
   ([#216](https://github.com/augentic/omnia-backends/issues/216)).

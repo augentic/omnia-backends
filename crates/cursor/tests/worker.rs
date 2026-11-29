@@ -376,7 +376,7 @@ async fn abandon_before_ready() {
     let workers = log.workers();
     assert_eq!(workers.len(), 2, "{}", log.summary());
     let loser = &workers[1];
-    assert!(loser.ready().is_none(), "process 2 never got to its ready line");
+    assert!(!loser.ready(), "process 2 never got to its ready line");
     assert_eq!(loser.last_rpc(), None);
     assert_eq!(log.count(Rpc::CreateAgent), 1, "only the winner made an agent");
     killed(loser);
@@ -917,7 +917,7 @@ async fn exit_before_ready() {
 
     let log = fake.log();
     let worker = &log.workers()[0];
-    assert!(worker.ready().is_none(), "no ready line was printed");
+    assert!(!worker.ready(), "no ready line was printed");
     assert_eq!(log.count(Rpc::CreateAgent), 0);
     assert!(!worker.alive());
 }
@@ -932,7 +932,7 @@ async fn ready_then_refused() {
     // nothing answered at the ready line's url: the process is not left behind
     let log = fake.log();
     let worker = &log.workers()[0];
-    assert!(worker.ready().is_some());
+    assert!(worker.ready());
     assert_eq!(worker.count(Rpc::Ping), 0);
     killed(worker);
 }
@@ -1088,7 +1088,7 @@ async fn stray_callbacks() {
     // the guest's component is compiled on the way to its send
     await_rpcs(|| fake.log(), Rpc::Send, 1, STARTUP).await;
     let worker = &fake.log().workers()[0];
-    let (base, token) = worker.ready().expect("the process logged its callback identity");
+    let (base, token) = worker.callback().expect("the client sent SetToolCallback");
     let url = format!("{base}{CALLBACK_PATH}");
     let agent = worker.agents()[0].clone();
     let body = json!({ "toolName": "lookup", "args": {}, "agentId": agent });
@@ -1129,7 +1129,7 @@ async fn callback_after_exit() {
     let callbacks = worker.callbacks();
     assert_eq!(callbacks.len(), 1);
     assert_eq!(callbacks[0].arg["status"], 200, "the token routed while the completion lived");
-    let (base, token) = worker.ready().expect("callback identity");
+    let (base, token) = worker.callback().expect("the client sent SetToolCallback");
     assert_eq!(callbacks[0].text("token"), token);
     let url = format!("{base}{CALLBACK_PATH}");
     let body = json!({ "toolName": "lookup", "args": {}, "agentId": worker.agents()[0] });

@@ -21,6 +21,7 @@ pub enum Rpc {
     Ping,
     GetVersion,
     Shutdown,
+    SetToolCallback,
     CreateAgent,
     Send,
     CancelRun,
@@ -32,15 +33,15 @@ pub enum Rpc {
 /// What an [`Event`] records.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
-    /// The process started and claimed its number.
+    /// The process started and claimed its number; `arg` carries its command-line arguments.
     Started,
-    /// The ready line went out; `arg` carries the callback URL and token it was started with.
+    /// The ready line went out; `arg` carries the process's own bearer token.
     Ready,
     /// One RPC arrived (recorded on arrival, before any hang or park).
     Rpc(Rpc),
     /// A request is held at this point until the test releases it.
     Parked(Point),
-    /// The fake posted `CallCustomTool`; `arg` carries the status and the bearer token used.
+    /// The fake posted `CallCustomTool`; `arg` carries the status, URL and bearer token used.
     Callback,
     /// The process forked a child of its own; `arg` carries its pid.
     Forked,
@@ -89,7 +90,7 @@ pub struct Recorder {
 
 impl Recorder {
     /// The record for a spawned process: claims the next number under the log's lock.
-    pub fn to_file(path: &Path) -> Self {
+    pub fn to_file(path: &Path, args: &[String]) -> Self {
         let file = lock(path);
         let started = Log::read(path).events.iter().filter(|e| e.kind == Kind::Started).count();
         let recorder = Self {
@@ -97,7 +98,7 @@ impl Recorder {
             process: started + 1,
             file: path.to_path_buf(),
         };
-        append(&file, &recorder.event(Kind::Started, None, Value::Null));
+        append(&file, &recorder.event(Kind::Started, None, json!({ "args": args })));
         drop(file);
         recorder
     }
@@ -245,10 +246,22 @@ impl Process {
             .collect()
     }
 
-    /// The callback URL and bearer token the process was started with.
-    pub fn ready(&self) -> Option<(String, String)> {
-        let ready = self.events.iter().find(|e| e.kind == Kind::Ready)?;
-        Some((ready.text("callbackUrl").to_owned(), ready.text("callbackToken").to_owned()))
+    /// The command-line arguments the process was started with.
+    pub fn arguments(&self) -> Vec<String> {
+        let started = self.events.iter().find(|e| e.kind == Kind::Started);
+        let args = started.and_then(|e| e.arg.get("args")).and_then(Value::as_array);
+        args.into_iter().flatten().filter_map(Value::as_str).map(ToOwned::to_owned).collect()
+    }
+
+    /// Whether the process printed its ready line.
+    pub fn ready(&self) -> bool {
+        self.events.iter().any(|e| e.kind == Kind::Ready)
+    }
+
+    /// The callback URL and bearer token the client last sent in `SetToolCallback`.
+    pub fn callback(&self) -> Option<(String, String)> {
+        let set = self.saw(Rpc::SetToolCallback).pop()?;
+        Some((set.text("url").to_owned(), set.text("authToken").to_owned()))
     }
 
     /// The process's own bearer token, as its ready line carried it.

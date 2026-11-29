@@ -52,7 +52,7 @@ pub const PROBE: &str = "OMNIA_TEST_PROBE";
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Body = BoxBody<Bytes, BoxError>;
 
-/// The callback identity the client started a spawned fake with.
+/// The endpoint and bearer token a spawned fake calls tools through.
 #[derive(Clone, Debug)]
 pub struct Callback {
     pub url: String,
@@ -63,7 +63,6 @@ pub struct Server {
     config: Config,
     process: usize,
     token: String,
-    callback: Option<Callback>,
     recorder: Recorder,
     releases: PathBuf,
     state: Mutex<State>,
@@ -80,10 +79,12 @@ impl Server {
             config,
             process,
             token: gen_token(),
-            callback,
             recorder,
             releases,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                callback,
+                ..State::default()
+            }),
             shutdown: Notify::new(),
             http: HyperClient::builder(TokioExecutor::new()).build_http(),
         })
@@ -172,6 +173,7 @@ impl Server {
             "/sdk.v1.SdkBridgeControlService/Ping" => self.ping().await,
             "/sdk.v1.SdkBridgeControlService/GetVersion" => self.get_version(),
             "/sdk.v1.SdkBridgeControlService/Shutdown" => self.shutdown().await,
+            "/sdk.v1.SdkBridgeControlService/SetToolCallback" => self.set_tool_callback(&body),
             "/sdk.v1.SdkAgentService/CreateAgent" => self.create_agent(&body).await,
             "/sdk.v1.SdkAgentService/Send" => self.send(&body).await,
             "/sdk.v1.SdkAgentService/CancelRun" => self.cancel_run(&body),
@@ -238,6 +240,16 @@ impl Server {
         self.record(Rpc::Shutdown, None, Value::Null);
         self.checkpoint(Point::Shutdown).await;
         self.shutdown.notify_one();
+        empty()
+    }
+
+    // An empty `url` clears the callback, as the proto says.
+    fn set_tool_callback(&self, body: &[u8]) -> Response<Body> {
+        let request: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let url = request["url"].as_str().unwrap_or_default().to_owned();
+        let token = request["authToken"].as_str().unwrap_or_default().to_owned();
+        self.record(Rpc::SetToolCallback, None, json!({ "url": url, "authToken": token }));
+        self.state().callback = (!url.is_empty()).then_some(Callback { url, token });
         empty()
     }
 
@@ -484,8 +496,8 @@ impl Server {
     async fn call_tool(
         &self, run: &Run, tx: &mut Sender<Bytes, BoxError>, name: &str, args: &Value, codec: Codec,
     ) -> Outcome {
-        let Some(callback) = &self.callback else {
-            return Outcome::Failed("no --tool-callback-url to call the tool through".to_owned());
+        let Some(callback) = self.state().callback.clone() else {
+            return Outcome::Failed("no tool callback to call the tool through".to_owned());
         };
         if tx.send_data(envelope(0, &custom_tool_call(run, name, args, None))).await.is_err() {
             return Outcome::Cancelled;
@@ -533,7 +545,12 @@ impl Server {
         self.recorder.record(
             Kind::Callback,
             Some(&run.agent),
-            json!({ "status": status.as_u16(), "token": callback.token, "tool": name }),
+            json!({
+                "status": status.as_u16(),
+                "url": callback.url,
+                "token": callback.token,
+                "tool": name,
+            }),
         );
         if !status.is_success() {
             let detail: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -634,6 +651,7 @@ impl Server {
 
 #[derive(Default)]
 struct State {
+    callback: Option<Callback>,
     next_agent: usize,
     creates: usize,
     sends: usize,

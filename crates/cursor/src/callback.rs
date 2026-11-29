@@ -137,8 +137,8 @@ fn gen_token() -> Result<String> {
     Ok(hex)
 }
 
-// One worker's callback identity: the URL and bearer token it is
-// started with, and the agents routed under that token.
+// One worker's callback identity: the URL and bearer token it receives
+// through `SetToolCallback`, and the agents routed under that token.
 #[must_use]
 pub struct Registration {
     handler: Arc<Handler>,

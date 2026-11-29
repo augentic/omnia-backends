@@ -51,9 +51,7 @@ pub struct Worker {
 impl Worker {
     // The handshake is left to `Spawned::handshake`, so a pool lease can
     // occupy the slot first.
-    pub fn spawn(
-        callback: &Registration, relay: &str, session: &Session, log_output: bool,
-    ) -> Result<Spawned> {
+    pub fn spawn(relay: &str, session: &Session, log_output: bool) -> Result<Spawned> {
         let state_root = session.scratch().to_owned();
         let mut command = session.command("cursor-sdk-bridge")?;
         command
@@ -61,8 +59,6 @@ impl Worker {
             .env("CURSOR_BACKEND_URL", relay)
             .arg("--state-root")
             .arg(state_root)
-            .args(["--tool-callback-url", callback.url()])
-            .args(["--tool-callback-auth-token", callback.token()])
             .ready_prefix(READY_PREFIX)
             .log_output(log_output);
         let child = command.spawn().context("issue spawning `cursor-sdk-bridge`")?;
@@ -106,9 +102,10 @@ impl Spawned {
         self.child.exited()
     }
 
-    // Wait for the ready line and bind `sdk.v1` over it; a handshake that
-    // fails kills the process with it.
-    pub async fn handshake(mut self) -> Result<Worker> {
+    // Wait for the ready line, bind `sdk.v1` over it, and register `callback`
+    // through that port, never the command line, which other processes can
+    // read. A handshake that fails kills the process with it.
+    pub async fn handshake(mut self, callback: &Registration) -> Result<Worker> {
         let started_at = Instant::now();
 
         let ready = self.child.ready();
@@ -123,7 +120,9 @@ impl Spawned {
         let bound = async {
             let base_url = discovery.base_url()?;
             let token = discovery.token().await?;
-            Rpc::connect(&base_url, &token).await
+            let rpc = Rpc::connect(&base_url, &token).await?;
+            rpc.set_tool_callback(callback.url(), callback.token()).await?;
+            Ok(rpc)
         };
         let rpc = self.step("no answer to the sdk.v1 handshake", CONNECT_WAIT, bound).await?;
 

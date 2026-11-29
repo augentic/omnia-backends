@@ -5,7 +5,7 @@
 //! - Bearer-checked Connect JSON.
 //! - Per-process `agent-<n>` ids.
 //! - `Send` as an enveloped run stream.
-//! - `CallCustomTool` callbacks to the client's endpoint.
+//! - `CallCustomTool` callbacks to the endpoint `SetToolCallback` names.
 //!
 //! [`Spawnable`] creates a home containing the [`Config`], shared JSONL log,
 //! and expected `cursor-sdk-bridge` symlink. The harness puts it first on
@@ -491,9 +491,11 @@ impl Home {
 pub async fn run_spawned(args: Vec<String>) {
     let home = Home::lent();
     let config = home.config();
-    let recorder = log::Recorder::to_file(&home.log_path());
+    let recorder = log::Recorder::to_file(&home.log_path(), &args);
     let process = recorder.process();
 
+    // the real bridge's flags, callback ones included, so a client still passing
+    // the token fails on its arguments rather than on a missing callback
     let mut state_root = None;
     let mut callback_url = None;
     let mut callback_token = None;
@@ -507,14 +509,10 @@ pub async fn run_spawned(args: Vec<String>) {
         }
     }
     let callback = callback_url.zip(callback_token).map(|(url, token)| Callback { url, token });
-    let mut ready_event = callback.as_ref().map_or_else(
-        || json!({}),
-        |callback| json!({ "callbackUrl": callback.url, "callbackToken": callback.token }),
-    );
     let server = Server::new(config, process, callback, recorder, home.releases_path());
 
     // the fake's own token rides in the ready event, for the row proving it is never logged
-    ready_event["token"] = Value::String(server.token().to_owned());
+    let ready_event = json!({ "token": server.token() });
 
     // a child in our group holding the stderr pipe, as a real agent would, that nothing reaps
     #[expect(clippy::zombie_processes, reason = "the fault is a child nobody waits for")]

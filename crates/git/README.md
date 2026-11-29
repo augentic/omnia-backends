@@ -93,7 +93,7 @@ Connecting runs `git --version` once and refuses a git older than 2.26, the firs
 Connecting also probes the kernel boundary and refuses a host that cannot enforce it, naming why and `GIT_UNBOUNDED`:
 
 - **macOS**: Seatbelt, through `/usr/bin/sandbox-exec`. A runtime already under a Seatbelt profile cannot apply another.
-- **Linux**: kernel 6.7 or later for Landlock ABI 4, seccomp, and Yama with `ptrace_scope` at 1 or above. Connecting makes the host process non-dumpable. A container that blocks Landlock cannot enforce the boundary.
+- **Linux**: kernel 6.7 or later for Landlock ABI 4, seccomp, and Yama with `ptrace_scope` at 1. Connecting makes the host process non-dumpable. A container that blocks Landlock cannot enforce the boundary.
 
 With `GIT_UNBOUNDED` set, the backend logs a warning at connect and runs every operation the same way, mirrors included, without the kernel's rules. A link a guest lays can then still lead git out of the guest's mounts.
 

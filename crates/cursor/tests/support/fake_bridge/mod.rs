@@ -34,10 +34,10 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use self::log::Kind;
-#[cfg(test)]
-pub use self::log::alive;
 #[allow(unused_imports, reason = "the suites' side of the module")]
 pub use self::log::{Event, History, Log, Process, Rpc};
+#[cfg(test)]
+pub use self::log::{alive, kill};
 #[allow(unused_imports, reason = "the suites' side of the module")]
 pub use self::server::PROBE;
 use self::server::{Callback, Server};
@@ -80,6 +80,8 @@ pub enum Fault {
     KillOnSend(usize),
     /// `SIGKILL` ourselves once a `CallCustomTool` POST is answered, before recording it.
     KillAfterCallback,
+    /// `SIGKILL` ourselves once a started tool call has been reported.
+    KillAfterStarted,
     /// Open the nth `Send`'s stream, deliver the run id, then reset it.
     ResetStream(usize),
     /// Two marker lines to stderr, then exit with this code before the ready line.

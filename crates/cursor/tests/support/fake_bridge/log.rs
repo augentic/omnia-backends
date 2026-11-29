@@ -277,6 +277,15 @@ cfg_select! {
             !zombie(pid)
         }
 
+        /// `SIGKILL` `pid`, the way a fault row ends its own process.
+        #[expect(unsafe_code, reason = "the signal is delivered to a pid the log recorded")]
+        pub fn kill(pid: u32) {
+            let signed = i32::try_from(pid).expect("a pid fits");
+            // SAFETY: `pid` is a process this test spawned; SIGKILL runs no handler in it.
+            let status = unsafe { libc::kill(signed, libc::SIGKILL) };
+            assert_eq!(status, 0, "kill -KILL {pid}");
+        }
+
         cfg_select! {
             target_os = "linux" => {
                 fn zombie(pid: u32) -> bool {

@@ -469,6 +469,12 @@ impl Server {
                 if tx.send_data(envelope(0, &started)).await.is_err() {
                     return Outcome::Cancelled;
                 }
+                if self.has(&Fault::KillAfterStarted) {
+                    // HACK: hyper writes a queued frame only once the body pends, so a
+                    // kill straight after the send would drop the tool call unflushed
+                    sleep(Duration::from_millis(100)).await;
+                    kill_self();
+                }
                 let _ = cancel.await;
                 Outcome::Cancelled
             }

@@ -2,9 +2,9 @@
 //!
 //! Each completion leases a worker, creates an agent from the [`Request`], and
 //! streams the answer. Guest tools run through [`ToolHost::call_tool`]; an
-//! optional [`ToolHost::check`] can reject and correct on the same session. If
-//! the worker is lost before any candidate reaches the guest, the completion
-//! retries once on a fresh lease.
+//! optional [`ToolHost::check`] can reject and correct on the same session. A
+//! worker lost before any tool has been called, by the guest or by the agent,
+//! retries the completion once on a fresh lease.
 
 mod agent;
 mod observe;
@@ -62,7 +62,7 @@ impl ModelClient for Client {
                 tracing::warn!(
                     pid = failed.pid(),
                     error = format!("{:#}", failed.error()),
-                    "worker lost before any candidate; completion restarting on a fresh worker"
+                    "worker lost before any tool call; completion restarting on a fresh worker"
                 );
 
                 client.attempt(&request, &tool_host).await.map_err(Unanswered::into_error)

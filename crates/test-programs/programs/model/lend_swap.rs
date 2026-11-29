@@ -1,12 +1,13 @@
 //! Rearranging the mount while a backend holds a lend of it.
 //!
 //! - The operator arguments are the lend, a directory beneath the `.` mount,
-//!   and the target its name is relinked to, relative to the mount.
+//!   the target its name is relinked to, relative to the mount, and an
+//!   optional failure the completion must end with.
 //! - The guest lends the directory and declares a `swap` tool.
 //! - The first `swap` call moves the lend aside to `held` and lays its name
-//!   as a link to the target. A later call changes nothing, so a restarted
-//!   completion finds the swap already made.
-//! - The backend answers once the swap is done.
+//!   as a link to the target. A later call changes nothing.
+//! - With no failure named, the backend answers once the swap is done.
+//!   Named, the completion fails and its detail carries that text.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -20,8 +21,12 @@ omnia_sdk::command::export!(scenario);
 
 async fn scenario() {
     let arguments = arguments();
-    let [lend, target] = arguments.as_slice() else {
-        panic!("the arguments are the lend and the link target: {arguments:?}");
+    let (lend, target, failure) = match arguments.as_slice() {
+        [lend, target] => (lend, target, None),
+        [lend, target, failure] => (lend, target, Some(failure.as_str())),
+        _ => panic!(
+            "the arguments are the lend, the link target, and an optional failure: {arguments:?}"
+        ),
     };
     let directories = preopens::get_directories();
     let root = directories
@@ -36,7 +41,7 @@ async fn scenario() {
         .tools(vec![tool("swap", "rearrange the mount")])
         .workspace(format!("./{lend}"))
         .build();
-    request
+    let outcome = request
         .complete_with(|call| {
             assert_eq!(call.name, "swap");
             let first = !swapped.swap(true, Ordering::Relaxed);
@@ -52,8 +57,14 @@ async fn scenario() {
                 Ok::<_, String>("swapped".to_owned())
             }
         })
-        .await
-        .expect("the completion runs")
-        .expect("the backend answers after the swap");
+        .await;
+    if let Some(needle) = failure {
+        let error = outcome.expect_err("the completion fails once the workspace has moved");
+        assert_eq!(error.code(), "other", "the loss is the worker's: {error:?}");
+        let detail = error.description();
+        assert!(detail.contains(needle), "expected {needle:?} in the detail: {detail}");
+    } else {
+        outcome.expect("the completion runs").expect("the backend answers after the swap");
+    }
     assert!(swapped.load(Ordering::Relaxed), "the backend called `swap`");
 }

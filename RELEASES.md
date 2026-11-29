@@ -51,6 +51,10 @@ Pairs with omnia 0.39.x.
 
 ### Fixed
 
+- `omnia-cursor` no longer restarts a completion once a tool has been called,
+  by the guest or by the agent, so a lost bridge process can no longer run a
+  guest's tool or a shell command twice
+  ([#200](https://github.com/augentic/omnia-backends/issues/200)).
 - `omnia-postgres` converts a number bound to a parameter of another integer
   or floating-point type when the value fits exactly. It failed when the two
   types differed in size, and stored a different value when they didn't. It

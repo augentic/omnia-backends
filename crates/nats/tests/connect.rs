@@ -1,12 +1,18 @@
-//! Connecting the NATS backend: what [`Client::connect_with`] refuses before
-//! it dials, and what it logs on the way. No server is needed, so the suite
-//! runs in CI.
+//! Connecting the NATS backend: what loading [`ConnectOptions`] and
+//! [`Client::connect_with`] refuse before anything dials, and what the
+//! backend logs on the way. No server is needed, so the suite runs in CI.
 
 mod support;
 
 use omnia::Connect as _;
 use omnia_nats::{Client, ConnectOptions};
 use support::Captured;
+
+#[test]
+fn no_address() {
+    let err = ConnectOptions::load_from(|_| None).expect_err("options without an address load");
+    assert!(format!("{err:#}").contains("NATS_ADDR"), "{err:#}");
+}
 
 // Each address names a server nothing answers, so a client that dialled would
 // print it as it failed there instead. async-nats reads a list of servers as

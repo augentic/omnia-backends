@@ -55,6 +55,10 @@ Pairs with omnia 0.39.x.
 - `omnia-nats` refuses a `NATS_ADDR` that carries a user name or password,
   which async-nats never sent. Sign in with `NATS_JWT` and `NATS_SEED`
   ([#216](https://github.com/augentic/omnia-backends/issues/216)).
+- `omnia-nats` requires `NATS_ADDR`, where an unset one connected to the
+  public `demo.nats.io`, and its `ConnectOptions` no longer implements
+  `Default`
+  ([#210](https://github.com/augentic/omnia-backends/issues/210)).
 - On Linux, `omnia-sandbox` requires `kernel.yama.ptrace_scope` to be
   exactly 1, where 2 and 3 were accepted, since the host reads a session's
   processes as their ancestor. A host already under a seccomp filter with a
@@ -164,6 +168,11 @@ Pairs with omnia 0.39.x.
   session's programs connect over TCP to any address, past the proxy and
   the grant's `egress` list, by ignoring the proxy variables
   ([#212](https://github.com/augentic/omnia-backends/issues/212)).
+- `omnia-nats` requires `NATS_ADDR`. Every release up to 0.32.1 connected a
+  service started without it to `demo.nats.io`, the NATS project's public
+  demo server. There anyone could read its messages, key-value entries and
+  object stores, send it messages, and change or delete what it stored
+  ([#210](https://github.com/augentic/omnia-backends/issues/210)).
 
 ---
 

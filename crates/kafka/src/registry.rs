@@ -17,11 +17,11 @@ use tracing::instrument;
 
 use crate::RegistryOptions;
 
-// A transport failure (a refused or reset connection, DNS, a timeout) is
-// retried twice after a jittered wait of up to 100 ms, then 200 ms, as
-// Node's registry client retries three times within 5 s. A hung registry
-// fails a fetch after three request timeouts. The client does not retry on
-// an HTTP status: a 429 or 5xx response fails the fetch at once.
+// A transport failure (a refused or reset connection, DNS, a timeout), or a
+// 408, 429, 500, 502, 503 or 504 answer, is retried twice after a jittered
+// wait of up to 100 ms, then 200 ms, as Node's registry client retries three
+// times within 5 s. A hung registry fails a fetch after three request
+// timeouts. Any other status fails the fetch at once.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRIES: u32 = 2;
 const RETRY_WAIT_MS: u32 = 100;
@@ -218,8 +218,8 @@ impl fmt::Display for Failure {
     }
 }
 
-// Why a record was dropped or a send refused; `reason` is the counter's
-// attribute, `detail` the log line's.
+// Why a record could not be decoded or a send was refused; `reason` is the
+// counter's attribute, `detail` the log line's.
 #[derive(Debug)]
 pub struct Rejection {
     reason: Reason,
@@ -238,6 +238,10 @@ impl Rejection {
             Reason::InvalidSchema => "invalid_schema",
             Reason::InvalidPayload => "invalid_payload",
         }
+    }
+
+    pub const fn is_unavailable(&self) -> bool {
+        matches!(self.reason, Reason::RegistryUnavailable)
     }
 }
 

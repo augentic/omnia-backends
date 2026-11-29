@@ -49,6 +49,17 @@ Pairs with omnia 0.39.x.
     one over 4 MiB `invalid`, where each answered `ok`;
   - a `grpc_url` passed in code through `ConnectOptions` is ignored.
 
+### Fixed
+
+- `omnia-postgres` converts a number bound to a parameter of another integer
+  or floating-point type when the value fits exactly. It failed when the two
+  types differed in size, and stored a different value when they didn't. It
+  refuses any other mismatch with `invalid`, where it could store a different
+  value or fail as `unavailable`
+  ([#203](https://github.com/augentic/omnia-backends/issues/203)).
+- `omnia-postgres` returns the column names of a query that selects no rows
+  ([#203](https://github.com/augentic/omnia-backends/issues/203)).
+
 ---
 
 Release notes for previous releases can be found on the respective release

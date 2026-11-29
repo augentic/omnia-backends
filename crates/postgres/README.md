@@ -33,9 +33,18 @@ call, so session state such as a temporary table does not outlive the call.
 - `execute` returns the rows the statement affected.
 - `batch` runs its statements in one transaction and returns each statement's
   affected count. A failing statement rolls the whole batch back, and so does
-  a batch dropped before it commits. Every parameter is converted before the
-  transaction begins, and a failure names the statement's position in the
-  batch.
+  a batch dropped before it commits. A value that cannot be read, such as a
+  malformed date, fails before the transaction begins. A value that does not
+  convert to its parameter's type is found as its statement is prepared, and
+  rolls the batch back. A failure names the statement's position in the batch.
+- A value bound to a parameter of another type converts when that type holds
+  it exactly, between integer types, between floating-point types, and between
+  the two. These pairings also bind:
+  - text to `JSON` or `JSONB`, when it parses as JSON;
+  - text and bytes to each other's type, bytes only when they are valid UTF-8;
+  - a timestamp with or without a time zone to either timestamp type.
+
+  Any other mismatch fails with `invalid`, naming the parameter.
 - A `uint64` above `i64::MAX` cannot bind to any Postgres integer and fails
   with `invalid`.
 
@@ -48,7 +57,7 @@ the server's SQLSTATE class where it sent one.
 |------|---------|
 | `not-found` | A database name the deployment does not declare |
 | `denied` | Class `28` (invalid authorization), and `42501` (insufficient privilege) |
-| `invalid` | Classes `22` (data exception) and `42` (syntax or access rule), a value the column type refuses, or a statement given the wrong number of parameters |
+| `invalid` | Classes `22` (data exception) and `42` (syntax or access rule), a value the column type refuses, a value that does not convert to its parameter's type, or a statement given the wrong number of parameters |
 | `unsupported` | Class `0A` (feature not supported), or a result column of a type the backend does not map |
 | `unavailable` | Classes `08` (connection), `53` (insufficient resources) and `57` (operator intervention), a pool that times out or is closed, or a connection lost in transit |
 | `other` | Anything else, including a constraint violation (class `23`) |
@@ -84,6 +93,9 @@ let client = Client::connect_with(options).await?;
 [`tests/live.rs`](tests/live.rs) runs against a real database.
 
 - `sql_sql_db` runs the `omnia_test::contract::sql` rows from a real guest.
+- `mismatched_types` binds a value to a parameter of another type and reads
+  that value back.
+- `empty_select` reads the column names of a query that selects no rows.
 - The round trips are the acceptance gate for the `into_param` /
   `into_wasi_row` mapping pair: scalar, temporal, JSON, binary, and null
   values, uint64 overflow, and `execute` affected counts.
@@ -94,8 +106,9 @@ let client = Client::connect_with(options).await?;
   the next checkout replaces it.
 
 `sql_sql_db` drops the rows' tables (`batch_items`, `rollback_items`,
-`placeholder_items`, `value_items`) before it runs, and `batch_abandoned`
-drops `abandoned_items`, so point the suite at a database of your own. The
+`conversion_items`, `placeholder_items`, `transaction_items`, `value_items`)
+before it runs, and `batch_abandoned` drops `abandoned_items`, so point the
+suite at a database of your own. The
 tests are `#[ignore]`d so they never run in CI; run them explicitly:
 
 ```bash

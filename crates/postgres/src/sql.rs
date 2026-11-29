@@ -7,14 +7,14 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use deadpool_postgres::{GenericClient, Object, PoolError};
 use futures::future::FutureExt;
 use omnia::FutureResult;
-use omnia_wasi_sql::{Connection, Error, Field, Row, SqlClient, Statement, Value};
+use omnia_wasi_sql::{Connection, Error, Field, ResultSet, Row, SqlClient, Statement, Value};
 use tokio::sync::RwLock;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::row::Row as PgRow;
-use tokio_postgres::types::{Json, WrongType};
+use tokio_postgres::types::{Json, Type, WrongType};
 
 use crate::Client;
-use crate::types::{Param, ParamRef, PgType};
+use crate::types::{ParamRef, PgType};
 
 impl SqlClient for Client {
     fn open(&self, name: String) -> FutureResult<Arc<dyn Connection>> {
@@ -92,23 +92,17 @@ struct PostgresConnection(Arc<RwLock<Object>>);
 
 impl Connection for PostgresConnection {
     fn query(&self, sql: String, params: Vec<Value>) -> FutureResult<Vec<Row>> {
-        tracing::debug!("query: {sql}, params: {params:?}");
         let session = Arc::clone(&self.0);
-
         async move {
-            let params = into_params(&params, "the query")?;
-            let rows = {
-                let session = session.read_owned().await;
-                let statement = prepare(&*session, &sql, &params, "the query").await?;
-                session
-                    .query(&statement, &refs(&params))
-                    .await
-                    .map_err(|err| classify(err, "failed to run the query".to_owned()))?
-            };
-            tracing::debug!("query returned {} rows", rows.len());
-            rows.iter().map(into_wasi_row).collect()
+            let selected = fetch(session, sql, params).await?;
+            Ok(selected.rows)
         }
         .boxed()
+    }
+
+    fn select(&self, sql: String, params: Vec<Value>) -> FutureResult<ResultSet> {
+        let session = Arc::clone(&self.0);
+        async move { fetch(session, sql, params).await }.boxed()
     }
 
     fn execute(&self, sql: String, params: Vec<Value>) -> FutureResult<u64> {
@@ -118,7 +112,7 @@ impl Connection for PostgresConnection {
         async move {
             let params = into_params(&params, "the statement")?;
             let session = session.read_owned().await;
-            execute(&*session, &sql, &params, "the statement").await
+            execute(&*session, &sql, params, "the statement").await
         }
         .boxed()
     }
@@ -137,15 +131,15 @@ impl Connection for PostgresConnection {
                     Ok((statement.sql.as_str(), params, subject))
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?;
-            transact(&mut *session.write_owned().await, &bound).await
+            transact(&mut *session.write_owned().await, bound).await
         }
         .boxed()
     }
 }
 
-// A value that does not convert is the caller's to fix, and it fails before
-// anything reaches the server.
-fn into_params(params: &[Value], subject: &str) -> anyhow::Result<Vec<Param>> {
+// A value that cannot be read fails before the statement is prepared. A
+// `uint64` past `i64::MAX` is one, and so is a malformed date or time.
+fn into_params(params: &[Value], subject: &str) -> anyhow::Result<Vec<PgType>> {
     params
         .iter()
         .enumerate()
@@ -159,7 +153,7 @@ fn into_params(params: &[Value], subject: &str) -> anyhow::Result<Vec<Param>> {
         .collect()
 }
 
-fn into_param(value: &Value) -> anyhow::Result<Param> {
+fn into_param(value: &Value) -> anyhow::Result<PgType> {
     let pg_value = match value {
         Value::Int32(v) => PgType::Int32(*v),
         Value::Int64(v) => PgType::Int64(*v),
@@ -184,7 +178,7 @@ fn into_param(value: &Value) -> anyhow::Result<Param> {
         Value::Binary(v) => PgType::Binary(v.clone()),
     };
 
-    Ok(Box::new(pg_value) as Param)
+    Ok(pg_value)
 }
 
 fn parse_date(source: Option<&str>) -> anyhow::Result<Option<NaiveDate>> {
@@ -212,8 +206,8 @@ fn parse_timestamp(source: Option<&str>) -> anyhow::Result<PgType> {
 // tokio-postgres reports a parameter count mismatch without a kind, so the
 // count is checked against the prepared statement.
 async fn prepare(
-    client: &impl GenericClient, sql: &str, params: &[Param], subject: &str,
-) -> anyhow::Result<tokio_postgres::Statement> {
+    client: &impl GenericClient, sql: &str, params: Vec<PgType>, subject: &str,
+) -> anyhow::Result<(tokio_postgres::Statement, Vec<PgType>)> {
     let statement = client
         .prepare(sql)
         .await
@@ -225,11 +219,48 @@ async fn prepare(
             format!("failed to bind {subject}: it takes {expected} parameters, not {given}");
         return Err(Error::Invalid(message).into());
     }
-    Ok(statement)
+    let params = bind(params, statement.params(), subject)?;
+    Ok((statement, params))
 }
 
-fn refs(params: &[Param]) -> Vec<ParamRef<'_>> {
-    params.iter().map(|param| param.as_ref() as ParamRef).collect()
+// The parameter's type is known once the statement is prepared. A mismatch
+// fails before the statement runs. In a batch, that is inside the transaction,
+// so the batch rolls back.
+fn bind(params: Vec<PgType>, types: &[Type], subject: &str) -> anyhow::Result<Vec<PgType>> {
+    params
+        .into_iter()
+        .zip(types)
+        .enumerate()
+        .map(|(index, (value, ty))| {
+            value.convert(ty).map_err(|err| {
+                let position = index + 1;
+                let message = format!("failed to bind parameter ${position} of {subject}: {err:#}");
+                Error::Invalid(message).into()
+            })
+        })
+        .collect()
+}
+
+fn refs(params: &[PgType]) -> Vec<ParamRef<'_>> {
+    params.iter().map(|param| param as ParamRef).collect()
+}
+
+async fn fetch(
+    session: Arc<RwLock<Object>>, sql: String, params: Vec<Value>,
+) -> anyhow::Result<ResultSet> {
+    tracing::debug!("query: {sql}, params: {params:?}");
+    let params = into_params(&params, "the query")?;
+    let session = session.read_owned().await;
+    let (statement, params) = prepare(&*session, &sql, params, "the query").await?;
+    let rows = session
+        .query(&statement, &refs(&params))
+        .await
+        .map_err(|err| classify(err, "failed to run the query".to_owned()))?;
+    drop(session);
+    tracing::debug!("query returned {} rows", rows.len());
+    let columns = statement.columns().iter().map(|column| column.name().to_owned()).collect();
+    let rows = rows.iter().map(into_wasi_row).collect::<anyhow::Result<_>>()?;
+    Ok(ResultSet { columns, rows })
 }
 
 fn into_wasi_row(pg_row: &PgRow) -> anyhow::Result<Row> {
@@ -280,11 +311,11 @@ fn into_wasi_row(pg_row: &PgRow) -> anyhow::Result<Row> {
 }
 
 async fn execute(
-    client: &impl GenericClient, sql: &str, params: &[Param], subject: &str,
+    client: &impl GenericClient, sql: &str, params: Vec<PgType>, subject: &str,
 ) -> anyhow::Result<u64> {
-    let statement = prepare(client, sql, params, subject).await?;
+    let (statement, params) = prepare(client, sql, params, subject).await?;
     client
-        .execute(&statement, &refs(params))
+        .execute(&statement, &refs(&params))
         .await
         .map_err(|err| classify(err, format!("failed to run {subject}")))
 }
@@ -292,7 +323,7 @@ async fn execute(
 // A transaction dropped before it commits rolls back, so a batch abandoned
 // part-way leaves nothing behind and the session returns to the pool clean.
 async fn transact(
-    session: &mut Object, bound: &[(&str, Vec<Param>, String)],
+    session: &mut Object, bound: Vec<(&str, Vec<PgType>, String)>,
 ) -> anyhow::Result<Vec<u64>> {
     let tx = session
         .transaction()
@@ -300,7 +331,7 @@ async fn transact(
         .map_err(|err| classify(err, "failed to begin the batch".to_owned()))?;
     let mut counts = Vec::with_capacity(bound.len());
     for (sql, params, subject) in bound {
-        counts.push(execute(&tx, sql, params, subject).await?);
+        counts.push(execute(&tx, sql, params, &subject).await?);
     }
     tx.commit().await.map_err(|err| classify(err, "failed to commit the batch".to_owned()))?;
     Ok(counts)

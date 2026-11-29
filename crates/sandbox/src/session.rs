@@ -143,6 +143,7 @@ impl Session {
     ///
     /// - a bare `program` is not on the host's `PATH`
     /// - the kernel boundary cannot be laid over the working directory
+    /// - on Linux, the caller is outside a tokio runtime
     pub fn command(&self, program: &str) -> Result<Command> {
         let program = resolve(Path::new(program), &self.0.path)?;
 

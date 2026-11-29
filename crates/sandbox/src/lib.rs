@@ -6,7 +6,6 @@ mod session;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::net::SocketAddr;
 use std::os::fd::BorrowedFd;
 use std::path::{self, Path, PathBuf};
 use std::sync::Arc;
@@ -153,7 +152,8 @@ impl Sandbox {
     /// - `HOME` and `TMPDIR`, a scratch directory of its own, removed once
     ///   it has exited
     /// - the proxy variables, naming an egress proxy bound for it alone that
-    ///   admits the grant's `egress`
+    ///   admits the grant's `egress`, with the secret that proxy demands as
+    ///   the URL's password
     /// - `NO_PROXY`, excepting the host's own loopback
     /// - the grant's `env`, over all of the above
     ///
@@ -325,10 +325,10 @@ impl Sandbox {
     }
 
     pub(crate) fn environment(
-        &self, scratch: &Path, proxy: SocketAddr, granted: &[(String, String)],
+        &self, scratch: &Path, proxy: &str, granted: &[(String, String)],
     ) -> Result<BTreeMap<OsString, OsString>> {
         let scratch = scratch.as_os_str();
-        let proxy = OsString::from(format!("http://{proxy}"));
+        let proxy = OsString::from(proxy);
 
         let mut env = self.inherited.clone();
         env.extend(SCRATCH.iter().map(|&name| (name.into(), scratch.to_owned())));

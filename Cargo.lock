@@ -4032,7 +4032,9 @@ name = "omnia-sandbox"
 version = "0.33.0"
 dependencies = [
  "anyhow",
+ "base64ct",
  "bytes",
+ "getrandom 0.4.3",
  "http",
  "http-body-util",
  "hyper",

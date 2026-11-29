@@ -1,16 +1,19 @@
 //! The egress proxy: the one way out of the sandbox, a loopback `CONNECT`
-//! proxy admitting the hosts the grant named and nothing else.
+//! proxy admitting the hosts the grant named and nothing else, to a caller
+//! presenting the session's secret.
 
 use std::convert::Infallible;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::mem::MaybeUninit;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use base64ct::{Base64, Encoding as _};
 use bytes::Bytes;
-use http::{Method, Request, Response, StatusCode};
+use http::header::{PROXY_AUTHENTICATE, PROXY_AUTHORIZATION};
+use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
@@ -30,10 +33,13 @@ const METADATA: [IpAddr; 2] = [
     IpAddr::V4(Ipv4Addr::new(100, 100, 100, 200)),
 ];
 
+// The user name a session's processes present beside the proxy's secret.
+const USER: &str = "omnia";
+
 // The bound proxy. Dropping it stops serving, open tunnels included.
-#[derive(Debug)]
 pub struct Proxy {
     address: SocketAddr,
+    secret: String,
     server: JoinHandle<()>,
 }
 
@@ -42,14 +48,24 @@ impl Proxy {
         let listener =
             TcpListener::bind(("127.0.0.1", 0)).await.context("binding the egress proxy")?;
         let address = listener.local_addr().context("reading the egress proxy's address")?;
-        let allowlist = Arc::new(Allowlist(hosts.iter().map(|host| Entry::parse(host)).collect()));
-        tracing::debug!(%address, hosts = ?allowlist, "egress proxy bound");
-        let server = tokio::spawn(serve(listener, allowlist));
-        Ok(Self { address, server })
+        let secret = gen_secret()?;
+        let policy = Arc::new(Policy {
+            credential: Base64::encode_string(format!("{USER}:{secret}").as_bytes()),
+            allowlist: Allowlist(hosts.iter().map(|host| Entry::parse(host)).collect()),
+        });
+        tracing::debug!(%address, hosts = ?policy.allowlist, "egress proxy bound");
+        let server = tokio::spawn(serve(listener, policy));
+        Ok(Self {
+            address,
+            secret,
+            server,
+        })
     }
 
-    pub const fn address(&self) -> SocketAddr {
-        self.address
+    // The proxy's address with its secret as the password, as the proxy
+    // variables carry it. The secret is hex, so it needs no escaping.
+    pub fn url(&self) -> String {
+        format!("http://{USER}:{}@{}", self.secret, self.address)
     }
 }
 
@@ -57,6 +73,23 @@ impl Drop for Proxy {
     fn drop(&mut self) {
         self.server.abort();
     }
+}
+
+impl fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Proxy").field("address", &self.address).finish_non_exhaustive()
+    }
+}
+
+fn gen_secret() -> Result<String> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| anyhow::anyhow!("gathering entropy: {error}"))?;
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // writing to a `String` cannot fail
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
 }
 
 // Why an address a listed host names or resolves to is not connected: no
@@ -229,7 +262,7 @@ impl Tunnel {
 
 // Accept until the `Proxy` drops, one task per client connection. The
 // tasks are the proxy's, so an open tunnel ends with it.
-async fn serve(listener: TcpListener, allowlist: Arc<Allowlist>) {
+async fn serve(listener: TcpListener, policy: Arc<Policy>) {
     let mut connections = JoinSet::new();
     loop {
         let stream = match listener.accept().await {
@@ -244,19 +277,19 @@ async fn serve(listener: TcpListener, allowlist: Arc<Allowlist>) {
         };
 
         while connections.try_join_next().is_some() {}
-        connections.spawn(connection(stream, Arc::clone(&allowlist)));
+        connections.spawn(connection(stream, Arc::clone(&policy)));
     }
 }
 
 // One client connection: its requests, then the tunnel a `CONNECT` opened.
 // The upgrade resolves once the connection has been served, so the tunnel
 // is carried after it.
-async fn connection(stream: TcpStream, allowlist: Arc<Allowlist>) {
+async fn connection(stream: TcpStream, policy: Arc<Policy>) {
     let (tunnels_tx, mut tunnels) = mpsc::unbounded_channel();
     let service = service_fn(move |request| {
-        let allowlist = Arc::clone(&allowlist);
+        let policy = Arc::clone(&policy);
         let tunnels = tunnels_tx.clone();
-        async move { Ok::<_, Infallible>(handle(request, &allowlist, &tunnels).await) }
+        async move { Ok::<_, Infallible>(policy.handle(request, &tunnels).await) }
     });
     let served =
         http1::Builder::new().serve_connection(TokioIo::new(stream), service).with_upgrades().await;
@@ -269,52 +302,85 @@ async fn connection(stream: TcpStream, allowlist: Arc<Allowlist>) {
     }
 }
 
-// The upstream is connected before the client hears `200`, so a refusal is
-// a status and never a closed tunnel.
-async fn handle(
-    request: Request<Incoming>, allowlist: &Allowlist, tunnels: &mpsc::UnboundedSender<Tunnel>,
-) -> Response<Full<Bytes>> {
-    if request.method() != Method::CONNECT {
-        return answer(StatusCode::METHOD_NOT_ALLOWED, "only CONNECT is proxied");
+// What the proxy holds a request to: the session's credential first, so a
+// caller without it learns nothing of the list, then the list.
+struct Policy {
+    // The base64 of the user and the secret, as a `Basic` credential carries it.
+    credential: String,
+    allowlist: Allowlist,
+}
+
+impl Policy {
+    // The upstream is connected before the client hears `200`, so a refusal
+    // is a status and never a closed tunnel.
+    async fn handle(
+        &self, request: Request<Incoming>, tunnels: &mpsc::UnboundedSender<Tunnel>,
+    ) -> Response<Full<Bytes>> {
+        if !self.presented(request.headers()) {
+            tracing::warn!("egress refused a caller without the session's secret");
+            return challenge();
+        }
+        if request.method() != Method::CONNECT {
+            return answer(StatusCode::METHOD_NOT_ALLOWED, "only CONNECT is proxied");
+        }
+        let Some((host, port)) = request
+            .uri()
+            .authority()
+            .and_then(|authority| Some((authority.host().to_owned(), authority.port_u16()?)))
+        else {
+            return answer(StatusCode::BAD_REQUEST, "CONNECT needs host:port");
+        };
+
+        let admitted = match self.allowlist.admits(&host) {
+            None => Err("is not on the allowlist".to_owned()),
+            Some(Admission::Literal(address)) => {
+                literal(address, port).map_err(|denied| format!("is {denied}"))
+            }
+            Some(Admission::Name) => {
+                vetted(&host, port).await.map_err(|denied| format!("resolves to {denied}"))
+            }
+        };
+        let addresses = match admitted {
+            Ok(addresses) => addresses,
+            Err(why) => {
+                tracing::warn!(host, port, why, "egress refused");
+                return answer(StatusCode::FORBIDDEN, &format!("`{host}` {why}"));
+            }
+        };
+        let upstream = match connect(addresses).await {
+            Ok(upstream) => upstream,
+            Err(error) => {
+                tracing::warn!(host, port, error = format!("{error:#}"), "egress unreachable");
+                return answer(StatusCode::BAD_GATEWAY, &format!("`{host}:{port}` is unreachable"));
+            }
+        };
+
+        tracing::debug!(host, port, "egress tunnel opened");
+        let _ = tunnels.send(Tunnel {
+            client: hyper::upgrade::on(request),
+            upstream,
+        });
+        Response::new(Full::default())
     }
-    let Some((host, port)) = request
-        .uri()
-        .authority()
-        .and_then(|authority| Some((authority.host().to_owned(), authority.port_u16()?)))
-    else {
-        return answer(StatusCode::BAD_REQUEST, "CONNECT needs host:port");
-    };
 
-    let admitted = match allowlist.admits(&host) {
-        None => Err("is not on the allowlist".to_owned()),
-        Some(Admission::Literal(address)) => {
-            literal(address, port).map_err(|denied| format!("is {denied}"))
-        }
-        Some(Admission::Name) => {
-            vetted(&host, port).await.map_err(|denied| format!("resolves to {denied}"))
-        }
-    };
-    let addresses = match admitted {
-        Ok(addresses) => addresses,
-        Err(why) => {
-            tracing::warn!(host, port, why, "egress refused");
-            return answer(StatusCode::FORBIDDEN, &format!("`{host}` {why}"));
-        }
-    };
-    let upstream = match connect(addresses).await {
-        Ok(upstream) => upstream,
-        Err(error) => {
-            tracing::warn!(host, port, error = format!("{error:#}"), "egress unreachable");
-            return answer(StatusCode::BAD_GATEWAY, &format!("`{host}:{port}` is unreachable"));
-        }
-    };
+    // The scheme is matched without regard to case, as HTTP reads it.
+    fn presented(&self, headers: &HeaderMap) -> bool {
+        let Some((scheme, credential)) = headers
+            .get(PROXY_AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().split_once(' '))
+        else {
+            return false;
+        };
+        scheme.eq_ignore_ascii_case("basic")
+            && same(credential.trim().as_bytes(), self.credential.as_bytes())
+    }
+}
 
-    tracing::debug!(host, port, "egress tunnel opened");
-    let _ = tunnels.send(Tunnel {
-        client: hyper::upgrade::on(request),
-        upstream,
-    });
-    Response::new(Full::default())
+// Whether `a` and `b` are equal, in time that depends on their lengths
+// alone, so a caller cannot learn the secret a byte at a time.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
 // A listed literal as written, unless it is of a denied class. Loopback is
@@ -410,5 +476,15 @@ async fn connect(addresses: Vec<SocketAddr>) -> Result<TcpStream> {
 fn answer(status: StatusCode, reason: &str) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::from(Bytes::from(format!("{reason}\n"))));
     *response.status_mut() = status;
+    response
+}
+
+// Some clients send a credential only once challenged for it.
+fn challenge() -> Response<Full<Bytes>> {
+    let mut response =
+        answer(StatusCode::PROXY_AUTHENTICATION_REQUIRED, "the proxy demands the session's secret");
+    response
+        .headers_mut()
+        .insert(PROXY_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"omnia-sandbox\""));
     response
 }

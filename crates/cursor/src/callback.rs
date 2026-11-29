@@ -16,7 +16,7 @@ mod proto;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::fmt::{self, Formatter, Write as _};
+use std::fmt::{self, Formatter};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -38,11 +38,10 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tracing::instrument;
 
-use crate::lock;
+use crate::{drain, gen_token, lock};
 
 const PATH: &str = "/sdk.v1.SdkCustomToolCallbackService/CallCustomTool";
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 // The bound loopback callback server; dropping it stops serving, in-flight
 // connections included.
@@ -124,17 +123,6 @@ async fn serve(listener: TcpListener, handler: Arc<Handler>) {
             }
         });
     }
-}
-
-fn gen_token() -> Result<String> {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes).map_err(|error| anyhow::anyhow!("gathering entropy: {error}"))?;
-    let mut hex = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        // writing to a `String` cannot fail
-        let _ = write!(hex, "{byte:02x}");
-    }
-    Ok(hex)
 }
 
 // One worker's callback identity: the URL and bearer token it receives
@@ -251,7 +239,7 @@ impl Handler {
         let routes = match admitted {
             Ok(routes) => routes,
             Err(reply) => {
-                let _ = tokio::time::timeout(DRAIN_TIMEOUT, drain(body, MAX_BODY_BYTES)).await;
+                drain(body).await;
                 return reply;
             }
         };
@@ -287,20 +275,6 @@ impl Handler {
 impl fmt::Debug for Handler {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("Handler").field("workers", &lock(&self.workers).len()).finish()
-    }
-}
-
-// Read and discard up to `limit` body bytes; an oversize or failing body is
-// abandoned where it stands.
-async fn drain(mut body: Incoming, limit: usize) {
-    let mut seen = 0;
-    while let Some(Ok(frame)) = body.frame().await {
-        if let Ok(data) = frame.into_data() {
-            seen += data.len();
-            if seen > limit {
-                break;
-            }
-        }
     }
 }
 

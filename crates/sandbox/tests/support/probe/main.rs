@@ -9,6 +9,8 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 
+use base64ct::{Base64, Encoding as _};
+
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let row = args.next().unwrap_or_default();
@@ -90,13 +92,21 @@ fn resolve(name: &str) -> Result<String, String> {
 }
 
 // A tunnel to `target` through the proxy `HTTPS_PROXY` names, carrying
-// four bytes to an echo server and back.
+// four bytes to an echo server and back. The URL's user and password, where
+// it has them, are presented as a client presents them.
 fn tunnel(target: &str) -> Result<String, String> {
     let proxy = std::env::var("HTTPS_PROXY").map_err(|error| format!("HTTPS_PROXY: {error}"))?;
     let proxy =
         proxy.strip_prefix("http://").ok_or_else(|| format!("not an http proxy: {proxy}"))?;
-    let mut stream = TcpStream::connect(proxy).map_err(|error| format!("proxy: {error}"))?;
-    write!(stream, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n")
+    let (authorization, address) = match proxy.rsplit_once('@') {
+        Some((userinfo, address)) => {
+            let credential = Base64::encode_string(userinfo.as_bytes());
+            (format!("Proxy-Authorization: Basic {credential}\r\n"), address)
+        }
+        None => (String::new(), proxy),
+    };
+    let mut stream = TcpStream::connect(address).map_err(|error| format!("proxy: {error}"))?;
+    write!(stream, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{authorization}\r\n")
         .map_err(|error| format!("request: {error}"))?;
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {

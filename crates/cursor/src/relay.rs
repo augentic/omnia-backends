@@ -11,6 +11,11 @@
 //! for itself and every command it runs. It speaks HTTP/1.1, what the bridge
 //! speaks to a plain-`http` backend.
 //!
+//! - Each worker is pointed at the relay under a secret of its own, the
+//!   first segment of its URL's path, which the relay strips before
+//!   forwarding and revokes once the worker exits.
+//! - A call that does not open with a live secret is `403` and goes no
+//!   further, since every session reaches the relay over loopback.
 //! - A request's method, path, query and end-to-end headers go through, its
 //!   body streamed as it arrives; the response comes back the same way.
 //! - An upstream the relay cannot reach is `502`.
@@ -18,9 +23,11 @@
 //!   against, served by [`REST_API`] whatever the backend; the rest is the
 //!   backend's.
 
+use std::collections::HashSet;
 use std::convert::Infallible;
+use std::fmt;
 use std::net::Ipv6Addr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
@@ -42,6 +49,8 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time;
 
+use crate::{drain, gen_token, lock};
+
 type Body = BoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 
 const REST_API: &str = "https://api.cursor.com";
@@ -50,7 +59,8 @@ const REST_API: &str = "https://api.cursor.com";
 // included.
 #[derive(Debug)]
 pub struct Relay {
-    url: String,
+    address: String,
+    secrets: Arc<Secrets>,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -58,7 +68,8 @@ impl Relay {
     // Bind on the IPv6 loopback, forwarding to `backend`, an `http` or
     // `https` URL; the client to the upstream is built once here.
     pub async fn bind(backend: &str) -> Result<Self> {
-        let upstreams = Arc::new(Upstreams::new(backend)?);
+        let secrets = Arc::new(Secrets::default());
+        let upstreams = Arc::new(Upstreams::new(backend, Arc::clone(&secrets))?);
         let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0))
             .await
             .context("binding the relay listener on the IPv6 loopback")?;
@@ -99,13 +110,21 @@ impl Relay {
         });
 
         Ok(Self {
-            url: format!("http://{addr}"),
+            address: format!("http://{addr}"),
+            secrets,
             server,
         })
     }
 
-    pub fn url(&self) -> &str {
-        &self.url
+    // Mint and admit a fresh secret for one worker.
+    pub fn register(&self) -> Result<Pass> {
+        let secret = gen_token()?;
+        lock(&self.secrets.0).insert(secret.clone());
+        Ok(Pass {
+            url: format!("{}/{secret}", self.address),
+            secret,
+            secrets: Arc::clone(&self.secrets),
+        })
     }
 }
 
@@ -115,13 +134,56 @@ impl Drop for Relay {
     }
 }
 
+// One worker's way through the relay: the URL it is pointed at, whose first
+// path segment is its secret. Dropping the pass revokes the secret.
+#[must_use]
+pub struct Pass {
+    url: String,
+    secret: String,
+    secrets: Arc<Secrets>,
+}
+
+impl Pass {
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        lock(&self.secrets.0).remove(&self.secret);
+    }
+}
+
+impl fmt::Debug for Pass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pass").finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct Secrets(Mutex<HashSet<String>>);
+
+impl Secrets {
+    fn admits(&self, secret: &str) -> bool {
+        lock(&self.0).contains(secret)
+    }
+}
+
+impl fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Secrets").field("live", &lock(&self.0).len()).finish()
+    }
+}
+
 struct Upstreams {
     backend: String,
     client: reqwest::Client,
+    secrets: Arc<Secrets>,
 }
 
 impl Upstreams {
-    fn new(backend: &str) -> Result<Self> {
+    fn new(backend: &str, secrets: Arc<Secrets>) -> Result<Self> {
         let url = Url::parse(backend)
             .with_context(|| format!("the backend URL `{backend}` does not parse"))?;
         ensure!(
@@ -138,13 +200,25 @@ impl Upstreams {
         Ok(Self {
             backend: url.as_str().trim_end_matches('/').to_owned(),
             client,
+            secrets,
         })
     }
 
     async fn forward(&self, request: Request<Incoming>) -> Response<Body> {
         let (parts, body) = request.into_parts();
-        let target = parts.uri.path_and_query().map_or("/", |target| target.as_str());
-        let upstream = if is_api(parts.uri.path()) { REST_API } else { &self.backend };
+        let (secret, path) = split_secret(parts.uri.path());
+        if !self.secrets.admits(secret) {
+            tracing::warn!(method = %parts.method, "relay refused a call without a worker's secret");
+
+            // HACK: drain a refused request's body before answering; closing
+            // with unread bytes turns the reply into a TCP reset
+            drain(body).await;
+            return refused();
+        }
+
+        let target =
+            parts.uri.query().map_or_else(|| path.to_owned(), |query| format!("{path}?{query}"));
+        let upstream = if is_api(path) { REST_API } else { &self.backend };
         let url = format!("{upstream}{target}");
 
         let sent = self
@@ -169,6 +243,13 @@ impl Upstreams {
             }
         }
     }
+}
+
+// A path's first segment, where the worker's secret rides, and the path
+// beneath it, `/` at the least.
+fn split_secret(path: &str) -> (&str, &str) {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    path.find('/').map_or((path, "/"), |slash| path.split_at(slash))
 }
 
 fn is_api(path: &str) -> bool {
@@ -205,8 +286,16 @@ fn permitted(headers: HeaderMap) -> HeaderMap {
 }
 
 fn bad_gateway(message: String) -> Response<Body> {
+    text(StatusCode::BAD_GATEWAY, message)
+}
+
+fn refused() -> Response<Body> {
+    text(StatusCode::FORBIDDEN, "relay: the call carries no worker's secret".to_owned())
+}
+
+fn text(status: StatusCode, message: String) -> Response<Body> {
     let mut response = Response::new(Full::new(Bytes::from(message)));
-    *response.status_mut() = StatusCode::BAD_GATEWAY;
+    *response.status_mut() = status;
     response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
     response.map(|body| body.map_err(Into::into).boxed())
 }

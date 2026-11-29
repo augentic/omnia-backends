@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use omnia_sandbox::{Access, Grant, Lend, Options, Sandbox, Session};
-use support::{BOUND, Captured, connect, passed, proxy_of, run, session, sh, text};
+use support::{BOUND, Captured, Proxy, connect, passed, proxy_of, run, session, sh, text};
 use tracing_subscriber::layer::SubscriberExt as _;
 
 const PLANTED: &str = "OMNIA_SANDBOX_PLANTED";
@@ -532,18 +532,22 @@ fn missing_home() {
     });
 }
 
-// Each session binds a proxy of its own, admitting its grant alone.
+// Each session binds a proxy of its own, admitting its grant alone, behind a
+// secret of its own.
 #[tokio::test]
 async fn proxy_per_session() {
     let sandbox = connect(Options::default()).await;
     let (first, _first_child) = proxy_of(&session(&sandbox, None).await).await;
     let (second, _second_child) = proxy_of(&session(&sandbox, None).await).await;
-    assert_ne!(first, second);
+    assert_ne!(first.address, second.address);
+    assert_ne!(first.secret, second.secret);
 
     let seen = environment(&session(&sandbox, None).await).await;
-    let third = seen.get("HTTPS_PROXY").expect("the proxy is in the environment");
-    assert_ne!(third, &format!("http://{first}"));
-    assert_ne!(third, &format!("http://{second}"));
+    let third = Proxy::parse(seen.get("HTTPS_PROXY").expect("the proxy is in the environment"));
+    for earlier in [&first, &second] {
+        assert_ne!(third.address, earlier.address);
+        assert_ne!(third.secret, earlier.secret);
+    }
 }
 
 // One session runs any number of commands in turn, every one in the same

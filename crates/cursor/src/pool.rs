@@ -10,8 +10,9 @@
 //! - A worker started inside the completion's session.
 //! - A callback token that routes to that worker's agent.
 //!
-//! The pool holds the permit and token until the worker exits. Dropping the
-//! lease requests shutdown while keeping its slot and callback route occupied.
+//! The pool holds the permit, the token, and the worker's relay secret until
+//! the worker exits. Dropping the lease requests shutdown while keeping its
+//! slot and callback route occupied.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -78,9 +79,10 @@ impl Pool {
         }
 
         let registration = Arc::new(self.callback.register()?);
-        let spawned = Worker::spawn(self.relay.url(), session, self.log_output)?;
+        let pass = self.relay.register()?;
+        let spawned = Worker::spawn(pass.url(), session, self.log_output)?;
 
-        // slot and token are held until the process is gone, however the lease ends
+        // slot, token and relay pass are held until the process is gone, however the lease ends
         let exited = spawned.exited();
         let token = Arc::clone(&registration);
 
@@ -88,6 +90,7 @@ impl Pool {
             exited.await;
             drop(permit);
             drop(token);
+            drop(pass);
         });
 
         let worker = spawned.handshake(&registration).await?;

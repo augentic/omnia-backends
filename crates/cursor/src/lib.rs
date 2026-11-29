@@ -9,12 +9,15 @@ mod relay;
 mod worker;
 
 use std::env;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
 pub use failure::Failure;
+use http_body_util::BodyExt as _;
+use hyper::body::Incoming;
 use omnia::{Connect, FromEnv};
 pub use omnia_sandbox::Exit;
 pub use protocol::{RpcError, RunStatus};
@@ -134,6 +137,39 @@ pub struct ConnectOptions {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// A fresh 256-bit secret, hex-encoded.
+fn gen_token() -> Result<String> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| anyhow::anyhow!("gathering entropy: {error}"))?;
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // writing to a `String` cannot fail
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+const DRAIN_BYTES: usize = 2 * 1024 * 1024;
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
+// Read and discard a refused request's body, up to `DRAIN_BYTES` and for at
+// most `DRAIN_TIMEOUT`; an oversize, slow or failing body is abandoned where
+// it stands.
+async fn drain(mut body: Incoming) {
+    let discard = async {
+        let mut seen = 0;
+        while let Some(Ok(frame)) = body.frame().await {
+            if let Ok(data) = frame.into_data() {
+                seen += data.len();
+                if seen > DRAIN_BYTES {
+                    break;
+                }
+            }
+        }
+    };
+    let _ = tokio::time::timeout(DRAIN_TIMEOUT, discard).await;
 }
 
 fn elapsed_ms(since: Instant) -> u64 {

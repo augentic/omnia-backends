@@ -56,6 +56,15 @@ impl BlobStoreClient for Client {
 
         async move {
             ensure_not_reserved(&name)?;
+            let found = service
+                .blob_container_client(&name)
+                .exists()
+                .await
+                .context("checking container existence")?;
+            if !found {
+                return Err(missing_container(&name).into());
+            }
+
             Ok(Arc::new(AzureBlobContainer {
                 name,
                 service,
@@ -104,8 +113,8 @@ impl BlobStoreClient for Client {
 // SECURITY: the store's container holds the releases the host loads, and the
 // acquirer serves a stored one before any registry; a guest handle on it
 // could plant, replace, or delete a release, so the blobstore view never
-// opens it. `copy_object` and `move_object` reach containers through
-// `get_container`, so the four entry points cover every guest path.
+// opens it. A guest's copy and rename take a destination container the
+// guest opened, so the four entry points cover every guest path.
 fn ensure_not_reserved(name: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         name != STORE_CONTAINER,

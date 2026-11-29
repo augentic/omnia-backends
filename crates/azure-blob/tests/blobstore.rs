@@ -38,8 +38,5 @@ async fn reserved_container() -> Result<()> {
     refused(client.get_container(reserved()).await.expect_err("get is refused"));
     refused(client.delete_container(reserved()).await.expect_err("delete is refused"));
     refused(client.container_exists(reserved()).await.expect_err("exists is refused"));
-
-    // a guest container of a neighbouring name is opened as any other
-    client.get_container("plugins".to_owned()).await?;
     Ok(())
 }

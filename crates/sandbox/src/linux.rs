@@ -394,6 +394,8 @@ fn socket_type(value: libc::c_int) -> Result<SeccompCondition> {
 
 // Landlock sees TCP alone, so the rest is refused here:
 //
+// - a unix socket, a file or an abstract name, the session's own included,
+//   since seccomp cannot read the address it connects to
 // - a raw or datagram socket
 // - a packet socket
 // - netlink past the route family `getifaddrs` reads
@@ -410,6 +412,7 @@ fn sockets() -> Result<Vec<SeccompRule>> {
         SOCK_PACKET,
     ];
     let mut rules = vec![
+        rule(vec![dword(0, libc::AF_UNIX)?])?,
         rule(vec![dword(0, libc::AF_PACKET)?])?,
         rule(vec![dword(0, libc::AF_NETLINK)?, not_dword(2, libc::NETLINK_ROUTE)?])?,
     ];

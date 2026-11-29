@@ -1,4 +1,4 @@
-//! The backend's own log events, read back by a test.
+//! Every log event the test process raises, read back by a test.
 //!
 //! A test that installs a [`Captured`] owns the process's subscriber, which
 //! nextest grants by running each test in a process of its own.

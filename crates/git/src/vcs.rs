@@ -31,7 +31,7 @@ use self::policy::Resolution;
 use self::refusal::Class;
 use self::target::Target;
 use crate::Client;
-use crate::command::{Frozen, Listing, Output, Pins, Run};
+use crate::command::{Frozen, Listing, Output, Pins, Run, without_user_info};
 use crate::mirror::{Mirror, Staging};
 
 impl VcsClient for Client {
@@ -190,7 +190,7 @@ impl VcsClient for Client {
     fn clone_repo(
         &self, url: String, at: Place, options: CloneOptions, grants: Arc<Grants>,
     ) -> FutureResult<()> {
-        tracing::trace!("cloning {url} to {}", at.path().display());
+        tracing::trace!("cloning {} to {}", without_user_info(&url), at.path().display());
         let client = self.clone();
         async move {
             validate_arg(&url)?;
@@ -279,7 +279,7 @@ impl VcsClient for Client {
     }
 
     fn fetch(&self, repo: Place, remote: String, grants: Arc<Grants>) -> FutureResult<()> {
-        tracing::trace!("fetching {remote} into {}", repo.path().display());
+        tracing::trace!("fetching {} into {}", without_user_info(&remote), repo.path().display());
         let client = self.clone();
         async move {
             validate_arg(&remote)?;
@@ -358,7 +358,8 @@ impl VcsClient for Client {
     }
 
     fn fetched(&self, repo: Place, remote: String, name: String) -> FutureResult<String> {
-        tracing::trace!("reading {remote}'s label {name} in {}", repo.path().display());
+        let shown = without_user_info(&remote);
+        tracing::trace!("reading {shown}'s label {name} in {}", repo.path().display());
         let client = self.clone();
         async move {
             validate_arg(&remote)?;
@@ -377,7 +378,8 @@ impl VcsClient for Client {
     fn push(
         &self, repo: Place, remote: String, label: String, grants: Arc<Grants>,
     ) -> FutureResult<()> {
-        tracing::trace!("pushing {label} to {remote} from {}", repo.path().display());
+        let shown = without_user_info(&remote);
+        tracing::trace!("pushing {label} to {shown} from {}", repo.path().display());
         let client = self.clone();
         async move {
             validate_arg(&remote)?;

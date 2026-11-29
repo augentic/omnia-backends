@@ -70,9 +70,10 @@ impl Client {
         let model = self.model(request);
         let prepared = PreparedRequest::translate(request, model, self.max_tokens, access)?;
         let shell = self.shell(request, access, tool_host.lend()).await?;
+        let max_result_bytes = self.limits().max_result_bytes;
         let tools =
-            Tools::new(tool_host, shell, prepared.declared(), self.limits().max_result_bytes);
-        Ok(Conversation::new(self.inner.clone(), prepared, tools, self.budgets))
+            Tools::new(tool_host, shell, prepared.declared(), max_result_bytes, self.log_content);
+        Ok(Conversation::new(self.inner.clone(), prepared, tools, self.budgets, self.log_content))
     }
 
     async fn access(&self, lend: Option<&Lend>) -> anyhow::Result<Access> {

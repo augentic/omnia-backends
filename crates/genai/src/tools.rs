@@ -75,33 +75,36 @@ pub struct Tools {
     shell: Option<Shell>,
     declared: Vec<String>,
     max_result_bytes: usize,
+    log_content: bool,
 }
 
 impl Tools {
     pub const fn new(
         host: Arc<dyn ToolHost>, shell: Option<Shell>, declared: Vec<String>,
-        max_result_bytes: usize,
+        max_result_bytes: usize, log_content: bool,
     ) -> Self {
         Self {
             host,
             shell,
             declared,
             max_result_bytes,
+            log_content,
         }
     }
 
     // A shell call is answered before the declared names are checked, so one
     // made where no shell was advertised is told so rather than told the names.
     pub async fn call(&self, call: &ToolCall) -> Result<ToolOutcome> {
-        let cwd = self.shell.as_ref().and_then(|shell| shell.cwd().ok());
-        let subject = subject(&call.fn_arguments, cwd.as_deref());
+        let subject = self.subject(call);
         tracing::debug!(tool = %call.fn_name, subject = subject.as_deref(), "tool call");
-        tracing::trace!(
-            target: "omnia_genai::tools",
-            tool = %call.fn_name,
-            args = %call.fn_arguments,
-            "tool call args"
-        );
+        if self.log_content {
+            tracing::trace!(
+                target: "omnia_genai::tools",
+                tool = %call.fn_name,
+                args = %call.fn_arguments,
+                "tool call args"
+            );
+        }
         let started = Instant::now();
 
         let (outcome, exit) = match call.fn_name.as_str() {
@@ -127,6 +130,14 @@ impl Tools {
             "tool call completed"
         );
         Ok(outcome)
+    }
+
+    fn subject(&self, call: &ToolCall) -> Option<String> {
+        if !self.log_content {
+            return None;
+        }
+        let cwd = self.shell.as_ref().and_then(|shell| shell.cwd().ok());
+        subject(&call.fn_arguments, cwd.as_deref())
     }
 
     fn undeclared(&self, name: &str) -> String {

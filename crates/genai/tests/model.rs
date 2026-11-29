@@ -656,10 +656,15 @@ async fn model_nudge_round() {
     assert_eq!(fake.requests().len(), 1);
 }
 
+// The rejected candidate's findings carry a marker the correction quotes. A
+// first client, with `log_content` off, logs the rejection without it; a
+// second, with it on, logs the correction whole.
 #[tokio::test]
 async fn model_check_corrected() {
+    const SECRET: &str = "omniaCheckSecret42";
+    let rejected = format!(r#"{{"findings":["{SECRET}"],"verdict":"fail"}}"#);
     let captured = Captured::install();
-    let fake = FakeOpenAi::serve(Config::replies([FAIL, PASS]).billed()).await;
+    let fake = FakeOpenAi::serve(Config::replies([rejected.as_str(), PASS]).billed()).await;
     let client = client(&fake).await;
     run_guest(test_programs::MODEL_CHECK_CORRECTED, &[], &client).await;
 
@@ -669,11 +674,11 @@ async fn model_check_corrected() {
     assert_eq!(requests.len(), 2);
     let second = requests[1].messages();
     let tail = &second[second.len() - 2..];
-    assert_eq!(tail[0], ("assistant".to_owned(), FAIL.to_owned()));
+    assert_eq!(tail[0], ("assistant".to_owned(), rejected.clone()));
     assert_eq!(tail[1].0, "user");
     let correction = &tail[1].1;
     assert!(correction.starts_with("## Previous answer (rejected)\n\n"), "{correction}");
-    assert!(correction.contains(FAIL), "{correction}");
+    assert!(correction.contains(&rejected), "{correction}");
     assert!(correction.contains("## Findings\n\nverdict must be `pass`"), "{correction}");
 
     // The completion line reports the correction and bills both rounds.
@@ -689,6 +694,26 @@ async fn model_check_corrected() {
     ] {
         assert!(completion.contains(billed), "{billed}: {completion}");
     }
+    let events = captured.events();
+    let rejection = |event: &String| event.contains("message=check rejected the candidate");
+    assert!(events.iter().any(rejection), "{events:#?}");
+    for event in &events {
+        assert!(!event.contains(SECRET), "the correction reached a log line: {event}");
+    }
+
+    let fake = FakeOpenAi::serve(Config::replies([rejected.as_str(), PASS])).await;
+    let logged = ConnectOptions {
+        log_content: true,
+        ..ConnectOptions::default()
+    };
+    let client = client_with(&fake, logged).await;
+    run_guest(test_programs::MODEL_CHECK_CORRECTED, &[], &client).await;
+    let events = captured.events();
+    let correction_line = |event: &&String| event.contains("message=correction turn");
+    assert!(
+        events.iter().filter(correction_line).any(|event| event.contains(SECRET)),
+        "the correction was logged: {events:#?}"
+    );
 }
 
 #[tokio::test]
@@ -885,11 +910,18 @@ async fn model_reply_cut_salvaged() {
     );
 }
 
+// The call's arguments carry a marker. A first client, with `log_content`
+// off, logs the call without them, and the genai library's line printing the
+// reply is discarded. A second, with it on, logs both.
 #[tokio::test]
 async fn model_tool_roundtrip() {
-    let fake = FakeOpenAi::serve(Config::tool("lookup", json!({}))).await;
+    const SECRET: &str = "omniaToolSecret42";
+    let captured = Captured::install();
+    let args = json!({ "query": SECRET });
+    let expected = args.to_string();
+    let fake = FakeOpenAi::serve(Config::tool("lookup", args.clone())).await;
     let client = client(&fake).await;
-    run_guest(test_programs::MODEL_TOOL_ROUNDTRIP, &[], &client).await;
+    run_guest(test_programs::MODEL_TOOL_ROUNDTRIP, &[&expected], &client).await;
 
     // The first request advertised the guest's tool; the second carried the
     // guest's result under the call's id, and became the answer.
@@ -902,6 +934,26 @@ async fn model_tool_roundtrip() {
         .and_then(|messages| messages.iter().find(|m| m["role"] == "tool"))
         .expect("a tool message");
     assert_eq!(tool_message["tool_call_id"], "call_1");
+    let events = captured.events();
+    assert!(events.iter().any(|event| event.contains("message=tool call ")), "{events:#?}");
+    for event in &events {
+        assert!(!event.contains(SECRET), "the call's arguments reached a log line: {event}");
+    }
+
+    let fake = FakeOpenAi::serve(Config::tool("lookup", args)).await;
+    let logged = ConnectOptions {
+        log_content: true,
+        ..ConnectOptions::default()
+    };
+    let client = client_with(&fake, logged).await;
+    run_guest(test_programs::MODEL_TOOL_ROUNDTRIP, &[&expected], &client).await;
+    let events = captured.events();
+    for line in ["message=tool call args", "message=AI Response body"] {
+        assert!(
+            events.iter().any(|event| event.contains(line) && event.contains(SECRET)),
+            "{line} carried the call's arguments: {events:#?}"
+        );
+    }
 }
 
 #[tokio::test]

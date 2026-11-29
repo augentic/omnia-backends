@@ -34,6 +34,9 @@ Pairs with omnia 0.39.x.
   was.
 - `omnia-kafka` hands the host no more records at once than the handler's
   `max_in_flight`, where that is below its own 64.
+- `omnia-nats` refuses a `NATS_ADDR` that carries a user name or password,
+  which async-nats never sent. Sign in with `NATS_JWT` and `NATS_SEED`
+  ([#216](https://github.com/augentic/omnia-backends/issues/216)).
 
 ### Deprecated
 
@@ -66,6 +69,30 @@ Pairs with omnia 0.39.x.
 - `omnia-azure-blob` checks a container exists when it is opened, so opening
   a missing one fails as `not-found`, at one request per open
   ([#202](https://github.com/augentic/omnia-backends/issues/202)).
+
+### Security
+
+- `omnia-postgres` logs no parameter values, and tokio-postgres's line prints
+  none. Every release up to 0.32.1 logged them at debug
+  ([#216](https://github.com/augentic/omnia-backends/issues/216)).
+- `omnia-nats` logs no user name or password from `NATS_ADDR`. Every release
+  recorded the address at info. 0.30.0 and earlier also recorded `NATS_JWT`
+  and `NATS_SEED`, and 0.31.0 `NATS_JWT`. Replace a seed used with 0.30.0 or
+  earlier, and a JWT used with 0.31.0 or earlier
+  ([#216](https://github.com/augentic/omnia-backends/issues/216)).
+- `omnia-git` logs URLs and remotes without their user information. Every
+  release up to 0.32.1 logged them whole at trace
+  ([#216](https://github.com/augentic/omnia-backends/issues/216)).
+- `omnia-cursor` and `omnia-genai` print what a model reads, writes and runs
+  only when `CURSOR_LOG_CONTENT` or `GENAI_LOG_CONTENT` is on. With
+  `GENAI_LOG_CONTENT` off, `omnia-genai` also discards every line the genai
+  library and its HTTP client log during a call, warnings and errors
+  included. The library printed each reply whole at trace
+  ([#216](https://github.com/augentic/omnia-backends/issues/216)).
+- `omnia-sandbox`'s `Command::spawn` prints what a process writes only under
+  the new `Command::log_output`, which is off by default. Every release up
+  to 0.32.1 logged each line at debug
+  ([#216](https://github.com/augentic/omnia-backends/issues/216)).
 
 ---
 

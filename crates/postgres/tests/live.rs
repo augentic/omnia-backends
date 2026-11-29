@@ -7,13 +7,16 @@
 //! what `PgType` encodes. `batch_abandoned` is the transaction's gate: a
 //! batch dropped part-way leaves nothing behind. `terminated_backend` is the
 //! pool's gate: a session killed on the server is replaced at the next
-//! checkout.
+//! checkout. `secret_params` is the logs' gate: no line carries a value a
+//! statement binds.
 //!
 //! `#[ignore]`d so it never touches the network in CI. The rows drop their
 //! tables first, so run against a local database (`POSTGRES_URL`):
 //! `cargo nextest run -p omnia-postgres --all-features --run-ignored all`.
 
 #![cfg(not(target_arch = "wasm32"))]
+
+mod support;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +26,7 @@ use omnia::{Connect as _, ExitStatus, FromEnv as _};
 use omnia_postgres::{Client, ConnectOptions};
 use omnia_test::host::{Backends, Deployment};
 use omnia_wasi_sql::{Connection, Error, Row, SqlClient, Statement, Value, WasiSql};
+use support::Captured;
 
 // Every sql program in `crates/test-programs` must have a matching test
 // here; a new program without one fails to compile.
@@ -295,6 +299,34 @@ async fn execute_affected_counts() -> Result<()> {
     assert_field(&rows[0], "label", &Value::Str(Some("one!".to_owned())));
     assert_field(&rows[1], "id", &Value::Int32(Some(2)));
     assert_field(&rows[1], "label", &Value::Str(Some("two!".to_owned())));
+    Ok(())
+}
+
+// tokio-postgres logs through `log`, which the capture forwards as the
+// host's subscriber does. Its `executing statement` lines are counted, so
+// the test cannot pass because nothing was forwarded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Postgres (POSTGRES_URL); run with --run-ignored"]
+async fn secret_params() -> Result<()> {
+    const SECRET: &str = "omniaParamSecret42";
+    let captured = Captured::install();
+    let conn = connect().await?;
+    let secret = || vec![Value::Str(Some(SECRET.to_owned()))];
+
+    conn.query("SELECT $1::text AS secret".to_owned(), secret()).await?;
+    conn.execute("CREATE TEMP TABLE live_secrets (secret text)".to_owned(), vec![]).await?;
+    conn.execute("INSERT INTO live_secrets (secret) VALUES ($1)".to_owned(), secret()).await?;
+    conn.batch(vec![statement("UPDATE live_secrets SET secret = $1", secret())]).await?;
+
+    let events = captured.events();
+    for sql in ["SELECT $1::text AS secret", "INSERT INTO live_secrets", "UPDATE live_secrets"] {
+        assert!(events.iter().any(|event| event.contains(sql)), "no line names {sql}: {events:#?}");
+    }
+    let bound = events.iter().filter(|event| event.contains("with parameters: [Text(..)]"));
+    assert_eq!(bound.count(), 3, "tokio-postgres logged each bound statement: {events:#?}");
+    for event in &events {
+        assert!(!event.contains(SECRET), "a bound value reached a log line: {event}");
+    }
     Ok(())
 }
 

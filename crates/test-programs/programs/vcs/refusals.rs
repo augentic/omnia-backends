@@ -73,6 +73,7 @@ async fn scenario() {
     // URL nothing answers is never dialled
     not_found(repo.fetch(unanswered).await, unanswered);
     not_found(repo.push(unanswered, "main").await, unanswered);
+    not_found(repo.remote_bookmark(unanswered, "main").await, unanswered);
     fs::create_dir_all("repo/.git/remotes").expect("the legacy remotes directory");
     fs::write("repo/.git/remotes/legacy", format!("URL: {unanswered}\n")).expect("a legacy remote");
     fs::create_dir_all("repo/.git/branches").expect("the legacy branches directory");

@@ -51,7 +51,9 @@ pub struct Worker {
 impl Worker {
     // The handshake is left to `Spawned::handshake`, so a pool lease can
     // occupy the slot first.
-    pub fn spawn(callback: &Registration, relay: &str, session: &Session) -> Result<Spawned> {
+    pub fn spawn(
+        callback: &Registration, relay: &str, session: &Session, log_output: bool,
+    ) -> Result<Spawned> {
         let state_root = session.scratch().to_owned();
         let mut command = session.command("cursor-sdk-bridge")?;
         command
@@ -61,7 +63,8 @@ impl Worker {
             .arg(state_root)
             .args(["--tool-callback-url", callback.url()])
             .args(["--tool-callback-auth-token", callback.token()])
-            .ready_prefix(READY_PREFIX);
+            .ready_prefix(READY_PREFIX)
+            .log_output(log_output);
         let child = command.spawn().context("issue spawning `cursor-sdk-bridge`")?;
 
         Ok(Spawned { child })

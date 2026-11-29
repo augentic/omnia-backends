@@ -34,13 +34,14 @@ pub struct Pool {
     callback: Callback,
     relay: Relay,
     max_agents: usize,
+    log_output: bool,
 }
 
 impl Pool {
     // Nothing is spawned until the first lease, so a missing or broken
     // binary surfaces as that lease's failure.
     pub async fn connect(
-        max_agents: usize, backend_url: &str, shell_roots: Vec<PathBuf>,
+        max_agents: usize, backend_url: &str, shell_roots: Vec<PathBuf>, log_output: bool,
     ) -> Result<Self> {
         let sandbox = Sandbox::connect(Options {
             shell_roots,
@@ -55,6 +56,7 @@ impl Pool {
             callback: Callback::bind().await?,
             relay: Relay::bind(backend_url).await?,
             max_agents,
+            log_output,
         })
     }
 
@@ -76,7 +78,7 @@ impl Pool {
         }
 
         let registration = Arc::new(self.callback.register()?);
-        let spawned = Worker::spawn(&registration, self.relay.url(), session)?;
+        let spawned = Worker::spawn(&registration, self.relay.url(), session, self.log_output)?;
 
         // slot and token are held until the process is gone, however the lease ends
         let exited = spawned.exited();
@@ -97,6 +99,7 @@ impl fmt::Debug for Pool {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Pool")
             .field("max_agents", &self.max_agents)
+            .field("log_output", &self.log_output)
             .field("sandbox", self.sandbox.options())
             .finish_non_exhaustive()
     }

@@ -33,12 +33,14 @@ pub struct EventLog {
     // reasoning time closing frames have reported since the last `thought`
     thinking: Duration,
     turns: Vec<ToolTurn>,
+    log_content: bool,
 }
 
 impl EventLog {
-    pub fn new(cwd: String) -> Self {
+    pub fn new(cwd: String, log_content: bool) -> Self {
         Self {
             cwd: Some(cwd),
+            log_content,
             ..Self::default()
         }
     }
@@ -78,15 +80,31 @@ impl EventLog {
                             self.thinking.saturating_add(Duration::from_millis(duration_ms));
                         tracing::debug!(duration_ms, "thinking");
                     }
-                    None => frame(event),
+                    None => self.frame(event),
                 }
             }
             "assistant" => {
                 self.resumed();
-                frame(event);
+                self.frame(event);
             }
-            _ => frame(event),
+            _ => self.frame(event),
         }
+    }
+
+    // Any other frame, at TRACE, with the head of its payload only where
+    // content is logged; the payload is rendered only when something would
+    // read it.
+    fn frame(&self, event: &SdkMessage) {
+        if !self.log_content {
+            tracing::trace!(kind = %event.kind, "frame");
+            return;
+        }
+        if !tracing::enabled!(tracing::Level::TRACE) {
+            return;
+        }
+        let raw = event.message.to_string();
+        let head: String = raw.chars().take(600).collect();
+        tracing::trace!(kind = %event.kind, payload = %head, "frame");
     }
 
     // The model speaks only once every tool call it issued has answered, so
@@ -155,20 +173,18 @@ impl EventLog {
             Some("started" | "running") => {
                 if let (Some(call_id), Some(pending)) = (call_id, call()) {
                     self.started += 1;
-                    tracing::debug!(
-                        tool = %pending.tool,
-                        subject = pending.subject(self.cwd.as_deref()),
-                        "tool call"
-                    );
+                    tracing::debug!(tool = %pending.tool, subject = self.subject(&pending), "tool call");
 
                     // the arguments whole, under a target of their own so a filter can
                     // open them without the stream's frames
-                    tracing::trace!(
-                        target: "omnia_cursor::tools",
-                        tool = %pending.tool,
-                        args = %pending.args,
-                        "tool call args"
-                    );
+                    if self.log_content {
+                        tracing::trace!(
+                            target: "omnia_cursor::tools",
+                            tool = %pending.tool,
+                            args = %pending.args,
+                            "tool call args"
+                        );
+                    }
 
                     self.pending_tools.insert(call_id.to_owned(), pending);
                     self.last_pending = Some(call_id.to_owned());
@@ -196,7 +212,7 @@ impl EventLog {
 
                 tracing::debug!(
                     tool = %pending.tool,
-                    subject = pending.subject(self.cwd.as_deref()),
+                    subject = self.subject(&pending),
                     result_bytes = result.to_string().len(),
                     "tool call completed"
                 );
@@ -205,6 +221,10 @@ impl EventLog {
             }
             _ => {}
         }
+    }
+
+    fn subject(&self, pending: &PendingCall) -> Option<String> {
+        self.log_content.then(|| pending.subject(self.cwd.as_deref())).flatten()
     }
 
     pub fn finish(self) -> Option<Transcript> {
@@ -315,17 +335,6 @@ impl PendingCall {
             None => line,
         })
     }
-}
-
-// Any other frame, at TRACE with the head of its payload; the payload is
-// rendered only when something would read it.
-fn frame(event: &SdkMessage) {
-    if !tracing::enabled!(tracing::Level::TRACE) {
-        return;
-    }
-    let raw = event.message.to_string();
-    let head: String = raw.chars().take(600).collect();
-    tracing::trace!(kind = %event.kind, payload = %head, "frame");
 }
 
 // The `thinking_duration_ms` a reasoning block's closing frame carries, in

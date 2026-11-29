@@ -4,12 +4,13 @@ mod blobstore;
 mod keyvalue;
 mod messaging;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use async_nats::{AuthError, jetstream};
+use async_nats::{AuthError, ServerAddr, jetstream};
 use omnia::{Connect, FromEnv};
 use tracing::instrument;
 
@@ -44,6 +45,11 @@ impl Connect for Client {
             options.jwt.is_some() == options.seed.is_some(),
             "NATS_JWT and NATS_SEED must be set together"
         );
+        ensure!(
+            !carries_credentials(&options.address),
+            "NATS_ADDR carries a user name or password, which were never used to sign in: \
+             remove them, and sign in with NATS_JWT and NATS_SEED"
+        );
         let kv_buckets = keyvalue::Buckets::declare(options.buckets)?;
         let mut nats_opts = async_nats::ConnectOptions::new();
 
@@ -72,11 +78,22 @@ impl Connect for Client {
     }
 }
 
+// async-nats parses a user name and password from an address, prints them as
+// it dials, and never signs in with them.
+fn carries_credentials(address: &str) -> bool {
+    address
+        .parse::<ServerAddr>()
+        .is_ok_and(|address| address.username().is_some() || address.password().is_some())
+}
+
 /// Connection options for the NATS backend.
 #[derive(Clone, FromEnv)]
 #[env(crate = omnia)]
 pub struct ConnectOptions {
     /// NATS server address.
+    ///
+    /// It carries no user name or password: [`jwt`](Self::jwt) and
+    /// [`seed`](Self::seed) sign in.
     #[env(from = "NATS_ADDR", default = "demo.nats.io")]
     pub address: String,
     /// Optional topics for subscription mode.
@@ -105,7 +122,7 @@ pub struct ConnectOptions {
 impl fmt::Debug for ConnectOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectOptions")
-            .field("address", &self.address)
+            .field("address", &without_user_info(&self.address))
             .field("topics", &self.topics)
             .field("topic_prefix", &self.topic_prefix)
             .field("jwt", &self.jwt.as_ref().map(|_| "<redacted>"))
@@ -113,5 +130,16 @@ impl fmt::Debug for ConnectOptions {
             .field("kv_max_age_secs", &self.kv_max_age_secs)
             .field("buckets", &self.buckets)
             .finish()
+    }
+}
+
+// The address without what lies between its scheme and its last `@`, where a
+// URL's user information ends. The span prints it before anything parses it,
+// so a malformed address is cut the same way.
+fn without_user_info(address: &str) -> Cow<'_, str> {
+    let start = address.find("://").map_or(0, |scheme| scheme + 3);
+    match address[start..].rfind('@') {
+        Some(at) => Cow::Owned(format!("{}{}", &address[..start], &address[start + at + 1..])),
+        None => Cow::Borrowed(address),
     }
 }

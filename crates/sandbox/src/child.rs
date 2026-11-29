@@ -43,9 +43,10 @@ const OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 ///
 /// - A drop, or a [`Child::stop`] that goes unanswered, kills the whole
 ///   group before the process is reaped.
-/// - What the process writes to stderr is logged at DEBUG and kept as a
-///   tail of its last lines.
-/// - An exit nobody asked for is logged at WARN with the tail behind it.
+/// - Under [`Command::log_output`](crate::Command::log_output), what the
+///   process writes is logged at DEBUG, and its last stderr lines are kept
+///   as a tail.
+/// - An exit nobody asked for is logged at WARN, with the tail behind it.
 pub struct Child {
     state: Arc<State>,
     exit: watch::Receiver<Option<Exit>>,
@@ -58,7 +59,7 @@ impl Child {
     // how it exits are reported under the work that spawned it. The session
     // is held for the process's life: its scratch and its proxy go with it.
     pub(crate) fn spawn(
-        command: Command, session: Session, ready: Option<&'static str>,
+        command: Command, session: Session, ready: Option<&'static str>, log_output: bool,
     ) -> Result<Self> {
         let program = program_of(&command);
         let mut child = launch(command)?;
@@ -73,6 +74,7 @@ impl Child {
             pid,
             program,
             started_at,
+            log_output,
             tail: Tail::default(),
         });
 
@@ -188,6 +190,10 @@ impl Child {
     }
 
     /// Logs the last lines the process wrote to stderr at DEBUG.
+    ///
+    /// The lines are kept only under
+    /// [`Command::log_output`](crate::Command::log_output), so without it
+    /// nothing is logged.
     pub fn log_tail(&self) {
         self.state.log_tail();
     }
@@ -392,6 +398,7 @@ struct State {
     pid: u32,
     program: String,
     started_at: Instant,
+    log_output: bool,
     tail: Tail,
 }
 
@@ -495,7 +502,7 @@ fn read_stderr(
                     if let Some(tx) = pending.take() {
                         let _ = tx.send(payload.to_owned());
                     }
-                } else {
+                } else if state.log_output {
                     tracing::debug!(program = %state.program, %line, stream = "stderr", "child output");
                     state.tail.push(line);
                 }
@@ -513,7 +520,9 @@ fn drain_stdout(stdout: ChildStdout, state: Arc<State>) {
     tokio::spawn(
         async move {
             each_line(stdout, |line| {
-                tracing::debug!(program = %state.program, %line, stream = "stdout", "child output");
+                if state.log_output {
+                    tracing::debug!(program = %state.program, %line, stream = "stdout", "child output");
+                }
             })
             .await;
         }

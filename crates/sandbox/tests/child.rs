@@ -290,8 +290,8 @@ async fn binary_before_ready() {
 
 // --- Logging ---
 
-// An exit nobody asked for is a crash: warned with its status, its tail
-// behind it at DEBUG, and the ready line in neither.
+// Under `log_output`, an exit nobody asked for is a crash: warned with its
+// status, its tail behind it at DEBUG, and the ready line in neither.
 #[tokio::test]
 async fn crash_log() {
     let captured = Captured::default();
@@ -301,7 +301,9 @@ async fn crash_log() {
     let sandbox = connect(Options::default()).await;
     let session = session(&sandbox, None).await;
     let script = "echo 'ready secret-token' >&2; echo 'line one' >&2; echo 'line two' >&2; exit 2";
-    let mut child = spawn_sh(&session, script, Some(READY));
+    let mut command = sh(&session, script);
+    command.ready_prefix(READY).log_output(true);
+    let mut child = command.spawn().expect("sh spawns");
     assert_eq!(child.ready().await.as_deref(), Some("secret-token"));
     let exit = child.exited().await;
     assert_eq!(code(&exit), Some(2), "{exit}");
@@ -320,5 +322,32 @@ async fn crash_log() {
     assert!(tail.contains("line one\n  line two"), "{tail}");
     for event in &events {
         assert!(!event.contains("secret-token"), "the ready line reached a log event: {event}");
+    }
+}
+
+// Without `log_output`, what the process writes on either stream is read
+// and dropped, and its crash is still warned.
+#[tokio::test]
+async fn quiet_crash_log() {
+    const SECRET: &str = "omniaChildSecret42";
+    let captured = Captured::default();
+    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(captured.clone()))
+        .expect("this test owns the process's subscriber");
+
+    let sandbox = connect(Options::default()).await;
+    let session = session(&sandbox, None).await;
+    let script = format!("echo 'out {SECRET}'; echo 'err {SECRET}' >&2; exit 2");
+    let child = spawn_sh(&session, &script, None);
+    let exit = child.exited().await;
+    assert_eq!(code(&exit), Some(2), "{exit}");
+
+    let events = captured.events();
+    let exited = events
+        .iter()
+        .find(|event| event.contains("message=child exited"))
+        .unwrap_or_else(|| panic!("the exit was logged: {events:#?}"));
+    assert!(exited.contains("status=exit status: 2"), "{exited}");
+    for event in &events {
+        assert!(!event.contains(SECRET), "the output reached a log event: {event}");
     }
 }

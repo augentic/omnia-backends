@@ -31,6 +31,7 @@ pub struct Client {
     max_tool_calls: u32,
     max_tokens: u32,
     shell_timeout: Duration,
+    log_content: bool,
 }
 
 impl std::fmt::Debug for Client {
@@ -42,6 +43,7 @@ impl std::fmt::Debug for Client {
             .field("max_tool_calls", &self.max_tool_calls)
             .field("max_tokens", &self.max_tokens)
             .field("shell_timeout", &self.shell_timeout)
+            .field("log_content", &self.log_content)
             .finish_non_exhaustive()
     }
 }
@@ -85,6 +87,7 @@ impl Connect for Client {
             max_tool_calls: options.max_tool_calls,
             max_tokens: options.max_tokens,
             shell_timeout: Duration::from_secs(options.shell_timeout_secs),
+            log_content: options.log_content,
         })
     }
 }
@@ -139,6 +142,20 @@ pub struct ConnectOptions {
     /// Timeout in seconds for a single `shell` command.
     #[env(from = "GENAI_SHELL_TIMEOUT_SECS", default = "600")]
     pub shell_timeout_secs: u64,
+    /// Whether the logs show what a model reads, writes and runs, which is off by default.
+    ///
+    /// That content can hold the files a guest lends and the credentials a
+    /// model reads. Off, a tool call's line keeps its tool's name, timings
+    /// and sizes. Every line the genai library and its HTTP client log during
+    /// a call is discarded too, warnings and errors included, since the
+    /// library prints each reply whole at TRACE. On, those lines are kept,
+    /// and the backend also logs:
+    ///
+    /// - Each tool call's subject at DEBUG, and its whole arguments at TRACE.
+    /// - The nudge for a reply off the shape asked for, and a guest check's
+    ///   correction, at TRACE.
+    #[env(from = "GENAI_LOG_CONTENT", default = "false")]
+    pub log_content: bool,
 }
 
 // Stay under uvicorn's 5s keep-alive timeout to avoid racing server-side close.

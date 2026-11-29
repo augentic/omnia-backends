@@ -2,6 +2,7 @@
 
 #![allow(dead_code, unused_imports, reason = "each suite uses its own subset")]
 
+pub mod capture;
 pub mod fake_bridge;
 pub mod harness;
 pub mod tool_host;

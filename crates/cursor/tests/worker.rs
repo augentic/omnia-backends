@@ -8,7 +8,6 @@
 
 mod support;
 
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use http::Method;
@@ -17,6 +16,7 @@ use omnia_cursor::{Client, ConnectOptions};
 use omnia_test::host::scratch;
 use omnia_wasi_model::{Limits, ModelClient};
 use serde_json::json;
+use support::capture::Captured;
 use support::fake_bridge::{
     self, Config, Event, Fault, History as _, Log, Point, Process, Rpc, Spawnable, Then,
 };
@@ -26,7 +26,6 @@ use support::harness::{
     sole_agent, spawning, under_home,
 };
 use tokio::task::JoinHandle;
-use tracing_subscriber::layer::SubscriberExt as _;
 
 // The inactivity window the deadline rows run with.
 const WINDOW: Duration = Duration::from_secs(1);
@@ -1157,34 +1156,9 @@ async fn callback_after_exit() {
 
 // --- Logging ---
 
-// Every event's fields, flattened to text.
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<String>>>);
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Captured {
-    fn on_event(
-        &self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>,
-    ) {
-        let mut text = String::new();
-        event.record(&mut Flatten(&mut text));
-        self.0.lock().expect("captured lock").push(text);
-    }
-}
-
-struct Flatten<'a>(&'a mut String);
-
-impl tracing::field::Visit for Flatten<'_> {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write as _;
-        let _ = write!(self.0, "{}={value:?} ", field.name());
-    }
-}
-
 #[tokio::test]
 async fn inline_ready_token() {
-    let captured = Captured::default();
-    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(captured.clone()))
-        .expect("this test owns the process's subscriber");
+    let captured = Captured::install();
 
     // the older ready-line form carries the bearer token inline
     let fake = Spawnable::new(&Config::echo().fault(Fault::InlineToken));
@@ -1194,7 +1168,7 @@ async fn inline_ready_token() {
 
     let token = fake.log().workers()[0].token().expect("the process logged its token");
     assert_ne!(token, "");
-    let events = captured.0.lock().expect("captured lock").clone();
+    let events = captured.events();
     assert!(
         events.iter().any(|event| event.contains("cursor-sdk-bridge spawned")),
         "the capture saw the client's own events: {events:#?}"
@@ -1205,25 +1179,12 @@ async fn inline_ready_token() {
     }
 }
 
-// The one `completion` finish line the capture saw: one attempt, one line.
-fn completion_event(captured: &Captured) -> String {
-    let events = captured.0.lock().expect("captured lock").clone();
-    let mut completions =
-        events.iter().filter(|event| event.contains("message=completion outcome="));
-    let (Some(completion), None) = (completions.next(), completions.next()) else {
-        panic!("one completion event: {events:#?}");
-    };
-    completion.clone()
-}
-
 // A narration reply is nudged, and the JSON that follows passes the guest's
 // check first time: two sends, no correction. `corrected` is the check's
 // verdict, not the send count.
 #[tokio::test]
 async fn nudged_outcome() {
-    let captured = Captured::default();
-    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(captured.clone()))
-        .expect("this test owns the process's subscriber");
+    let captured = Captured::install();
 
     let fake = Spawnable::new(&Config::replies([
         "Analyzing the claims to produce the verdict.",
@@ -1234,16 +1195,14 @@ async fn nudged_outcome() {
     await_gone(&fake).await;
 
     assert_eq!(fake.log().count(Rpc::Send), 2, "{}", fake.log().summary());
-    let completion = completion_event(&captured);
+    let completion = captured.completion();
     assert!(completion.contains(r#"outcome="ok""#), "{completion}");
     assert!(completion.contains("attempts=2 "), "{completion}");
 }
 
 #[tokio::test]
 async fn corrected_outcome() {
-    let captured = Captured::default();
-    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(captured.clone()))
-        .expect("this test owns the process's subscriber");
+    let captured = Captured::install();
 
     let fake = Spawnable::new(&Config::replies([
         r#"{"findings":["x"],"verdict":"fail"}"#,
@@ -1253,7 +1212,7 @@ async fn corrected_outcome() {
     run_guest(test_programs::MODEL_CHECK_CORRECTED, &[], &client).await;
     await_gone(&fake).await;
 
-    let completion = completion_event(&captured);
+    let completion = captured.completion();
     assert!(completion.contains(r#"outcome="corrected""#), "{completion}");
     assert!(completion.contains("attempts=2 "), "{completion}");
 }

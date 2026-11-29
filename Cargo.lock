@@ -3865,6 +3865,7 @@ dependencies = [
  "test-programs",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -3953,6 +3954,7 @@ dependencies = [
  "test-programs",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4006,6 +4008,7 @@ dependencies = [
  "tokio-postgres",
  "tokio-postgres-rustls",
  "tracing",
+ "tracing-subscriber",
  "webpki-roots",
 ]
 

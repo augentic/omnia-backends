@@ -16,6 +16,8 @@
 
 #![allow(dead_code, reason = "each suite uses the part of the support it needs")]
 
+pub mod capture;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};

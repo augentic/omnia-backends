@@ -138,8 +138,7 @@ impl fmt::Debug for ConnectOptions {
 // so a malformed address is cut the same way.
 fn without_user_info(address: &str) -> Cow<'_, str> {
     let start = address.find("://").map_or(0, |scheme| scheme + 3);
-    match address[start..].rfind('@') {
-        Some(at) => Cow::Owned(format!("{}{}", &address[..start], &address[start + at + 1..])),
-        None => Cow::Borrowed(address),
-    }
+    address[start..].rfind('@').map_or(Cow::Borrowed(address), |at| {
+        Cow::Owned(format!("{}{}", &address[..start], &address[start + at + 1..]))
+    })
 }

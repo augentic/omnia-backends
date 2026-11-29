@@ -301,8 +301,10 @@ const TIOCLINUX: u64 = 0x541C;
 
 // What a confined process has no use for. An empty rule list matches the
 // syscall whole, and a condition narrows it to the arguments named. A
-// process with no network opens no socket of any family, a unix one under
-// `/run` included.
+// process with no network opens no socket of any family. No process makes a
+// datagram socket pair, which can still send to any datagram unix socket by
+// its address. A stream pair, which Node gives its children, stays tied to
+// its peer.
 fn denied(network: bool) -> Result<BTreeMap<i64, Vec<SeccompRule>>> {
     const OUTRIGHT: &[i64] = &[
         libc::SYS_ptrace,
@@ -358,6 +360,10 @@ fn denied(network: bool) -> Result<BTreeMap<i64, Vec<SeccompRule>>> {
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> =
         OUTRIGHT.iter().map(|&syscall| (syscall, Vec::new())).collect();
     rules.insert(libc::SYS_socket, if network { sockets()? } else { Vec::new() });
+    rules.insert(
+        libc::SYS_socketpair,
+        vec![rule(vec![dword(0, libc::AF_UNIX)?, socket_type(libc::SOCK_DGRAM)?])?],
+    );
     rules.insert(libc::SYS_clone, vec![rule(vec![masked(0, flag(libc::CLONE_NEWUSER))?])?]);
     rules.insert(
         libc::SYS_ioctl,
@@ -373,19 +379,30 @@ fn request(value: u64) -> Result<SeccompCondition> {
         .context("a seccomp condition")
 }
 
+// The type argument of `socket` and `socketpair`, compared under its mask so
+// `SOCK_NONBLOCK` and `SOCK_CLOEXEC` do not slip a rule.
+fn socket_type(value: libc::c_int) -> Result<SeccompCondition> {
+    const SOCK_TYPE_MASK: u64 = 0xf;
+    SeccompCondition::new(
+        1,
+        SeccompCmpArgLen::Dword,
+        SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
+        flag(value),
+    )
+    .context("a seccomp condition")
+}
+
 // Landlock sees TCP alone, so the rest is refused here:
 //
+// - a unix socket, a file or an abstract name, the session's own included,
+//   since seccomp cannot read the address it connects to
 // - a raw or datagram socket
 // - a packet socket
 // - netlink past the route family `getifaddrs` reads
-//
-// The type is compared under its mask, so `SOCK_NONBLOCK` and `SOCK_CLOEXEC`
-// do not slip a rule.
 fn sockets() -> Result<Vec<SeccompRule>> {
     // The obsolete type the kernel still turns into a packet socket when
     // asked for under `AF_INET`, which the `AF_PACKET` rule never sees.
     const SOCK_PACKET: libc::c_int = 10;
-    const SOCK_TYPE_MASK: u64 = 0xf;
     const OTHER_TYPES: [libc::c_int; 6] = [
         libc::SOCK_DGRAM,
         libc::SOCK_RAW,
@@ -395,20 +412,13 @@ fn sockets() -> Result<Vec<SeccompRule>> {
         SOCK_PACKET,
     ];
     let mut rules = vec![
+        rule(vec![dword(0, libc::AF_UNIX)?])?,
         rule(vec![dword(0, libc::AF_PACKET)?])?,
         rule(vec![dword(0, libc::AF_NETLINK)?, not_dword(2, libc::NETLINK_ROUTE)?])?,
     ];
     for domain in [libc::AF_INET, libc::AF_INET6] {
-        for socket_type in OTHER_TYPES {
-            rules.push(rule(vec![
-                dword(0, domain)?,
-                SeccompCondition::new(
-                    1,
-                    SeccompCmpArgLen::Dword,
-                    SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
-                    flag(socket_type),
-                )?,
-            ])?);
+        for kind in OTHER_TYPES {
+            rules.push(rule(vec![dword(0, domain)?, socket_type(kind)?])?);
         }
     }
     Ok(rules)

@@ -106,6 +106,15 @@ Pairs with omnia 0.39.x.
   other processes on the machine can read. Every release up to 0.32.1
   passed it as an argument
   ([#208](https://github.com/augentic/omnia-backends/issues/208)).
+- On Linux, `omnia-sandbox` refuses every unix socket to a model session's
+  programs, as macOS already did, and a datagram socket pair to them and to
+  a bounded process. Every release up to 0.32.1 let a session's programs
+  connect to any unix socket on the machine, such as a key agent, the
+  user's service manager or Docker, and so act outside the sandbox with the
+  user's access. A program that serves or connects over a unix socket
+  inside a session now fails there, Python 3.14's default process pool
+  among them
+  ([#211](https://github.com/augentic/omnia-backends/issues/211)).
 
 ---
 

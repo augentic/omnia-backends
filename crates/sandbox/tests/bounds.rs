@@ -172,8 +172,13 @@ async fn no_socket() {
     ];
     #[cfg(target_os = "linux")]
     let rows = rows.into_iter().chain(
-        ["inet stream", "inet6 stream", "netlink-route raw"]
-            .map(|socket| (format!("./probe syscall socket {socket}"), "EPERM")),
+        [
+            "socket inet stream",
+            "socket inet6 stream",
+            "socket netlink-route raw",
+            "socketpair unix dgram",
+        ]
+        .map(|row| (format!("./probe syscall {row}"), "EPERM")),
     );
     for (script, said) in rows {
         let output = tree.run(&sandbox, &script).await;

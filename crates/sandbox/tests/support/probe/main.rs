@@ -6,6 +6,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -113,10 +114,30 @@ fn tunnel(target: &str) -> Result<String, String> {
     if &echoed == b"ping" { Ok(status) } else { Err(format!("echoed {echoed:?}")) }
 }
 
-// A connect to the unix socket a host process listens on at `path`.
-fn unix(path: &str) -> Result<String, String> {
-    std::os::unix::net::UnixStream::connect(path).map_err(|error| format!("connect: {error}"))?;
+// A connect to the unix socket a host process listens on at `address`, a
+// path or, on Linux, `@` and an abstract name.
+fn unix(address: &str) -> Result<String, String> {
+    connect_unix(address).map_err(|error| format!("connect: {error}"))?;
     Ok("connected".to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn connect_unix(address: &str) -> Result<UnixStream, String> {
+    use std::os::linux::net::SocketAddrExt as _;
+    use std::os::unix::net::SocketAddr;
+
+    let connected = address.strip_prefix('@').map_or_else(
+        || UnixStream::connect(address),
+        |name| {
+            SocketAddr::from_abstract_name(name).and_then(|name| UnixStream::connect_addr(&name))
+        },
+    );
+    connected.map_err(|error| syscall::named(&error))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn connect_unix(address: &str) -> Result<UnixStream, String> {
+    UnixStream::connect(address).map_err(|error| error.to_string())
 }
 
 // A server on port 0 answered over loopback from inside: the loop a tree's
@@ -158,6 +179,7 @@ mod syscall {
         let arg = |n: usize| args.get(n).map_or_default(String::as_str);
         match name {
             "socket" => socket(arg(0), arg(1)),
+            "socketpair" => socketpair(arg(0), arg(1)),
             "ptrace" => ptrace(),
             "io-uring" => io_uring(),
             "unshare" => unshare(),
@@ -170,9 +192,12 @@ mod syscall {
         }
     }
 
-    // The errno the attempt answered, by name.
     fn refused() -> String {
-        let error = std::io::Error::last_os_error();
+        named(&std::io::Error::last_os_error())
+    }
+
+    // The errno an attempt answered, by name.
+    pub fn named(error: &std::io::Error) -> String {
         let name = match error.raw_os_error() {
             Some(libc::EPERM) => "EPERM",
             Some(libc::EACCES) => "EACCES",
@@ -202,6 +227,17 @@ mod syscall {
             "packet" => (libc::AF_PACKET, 0),
             other => return Err(format!("unknown domain `{other}`")),
         };
+        // SAFETY: three integers in, a descriptor or -1 out.
+        let fd = unsafe { libc::socket(domain, socket_type(kind)?, protocol) };
+        if fd < 0 {
+            return Err(refused());
+        }
+        // SAFETY: the descriptor was just opened.
+        unsafe { libc::close(fd) };
+        Ok("socket".to_owned())
+    }
+
+    fn socket_type(kind: &str) -> Result<libc::c_int, String> {
         let mut kind_flags = 0;
         for token in kind.split('+') {
             kind_flags |= match token {
@@ -213,14 +249,26 @@ mod syscall {
                 other => return Err(format!("unknown type `{other}`")),
             };
         }
-        // SAFETY: three integers in, a descriptor or -1 out.
-        let fd = unsafe { libc::socket(domain, kind_flags, protocol) };
-        if fd < 0 {
+        Ok(kind_flags)
+    }
+
+    // `socketpair unix <type[+flag..]>`: `unix stream`, `unix dgram`.
+    fn socketpair(domain: &str, kind: &str) -> Result<String, String> {
+        if domain != "unix" {
+            return Err(format!("unknown domain `{domain}`"));
+        }
+        let mut fds = [-1; 2];
+        // SAFETY: three integers and a live two-descriptor array in.
+        let answer =
+            unsafe { libc::socketpair(libc::AF_UNIX, socket_type(kind)?, 0, fds.as_mut_ptr()) };
+        if answer < 0 {
             return Err(refused());
         }
-        // SAFETY: the descriptor was just opened.
-        unsafe { libc::close(fd) };
-        Ok("socket".to_owned())
+        for fd in fds {
+            // SAFETY: each descriptor was just opened.
+            unsafe { libc::close(fd) };
+        }
+        Ok("socketpair".to_owned())
     }
 
     fn ptrace() -> Result<String, String> {

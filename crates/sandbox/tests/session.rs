@@ -792,6 +792,8 @@ mod seatbelt {
 
 #[cfg(target_os = "linux")]
 mod landlock {
+    use std::os::linux::net::SocketAddrExt as _;
+    use std::os::unix::net::{SocketAddr, UnixListener};
     use std::path::PathBuf;
     use std::process::Output;
 
@@ -860,6 +862,43 @@ mod landlock {
             let output = run(&support::session(&sandbox, Some(&tree)).await, &script).await;
             passed(&output, row);
         }
+    }
+
+    // seccomp cannot read where a connect leads, so the session's own socket
+    // in its workspace is refused as the host's are.
+    #[tokio::test]
+    async fn unix_sockets() {
+        let (_workspace, tree) = tree();
+        let outside = tempfile::tempdir().expect("outside");
+        let name = format!("omnia-sandbox-{}", std::process::id());
+        let abstract_name = SocketAddr::from_abstract_name(&name).expect("an abstract name");
+        let _listeners = [
+            UnixListener::bind(outside.path().join("s.sock")).expect("a socket outside"),
+            UnixListener::bind_addr(&abstract_name).expect("an abstract socket"),
+            UnixListener::bind(tree.join("s.sock")).expect("a socket in the workspace"),
+        ];
+        let addresses = [
+            outside.path().join("s.sock").display().to_string(),
+            format!("@{name}"),
+            tree.join("s.sock").display().to_string(),
+        ];
+        for address in &addresses {
+            let control = support::probe_outside(&tree, &["unix", address]);
+            passed(&control, &format!("a connect to {address} on the host"));
+        }
+        let control = support::probe_outside(&tree, &["syscall", "socketpair", "unix", "dgram"]);
+        passed(&control, "a datagram pair on the host");
+        let sandbox = support::connect(Options::default()).await;
+
+        let scripts = addresses.iter().map(|address| format!("./probe unix '{address}'"));
+        for script in scripts.chain([String::from("./probe syscall socketpair unix dgram")]) {
+            let output = run(&support::session(&sandbox, Some(&tree)).await, &script).await;
+            refused(&output, &script, "EPERM");
+        }
+
+        let script = "./probe syscall socketpair unix stream";
+        let output = run(&support::session(&sandbox, Some(&tree)).await, script).await;
+        passed(&output, "a stream pair inside");
     }
 
     // glibc issues `clone3` for every thread and falls back to `clone` on

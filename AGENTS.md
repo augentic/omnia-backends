@@ -226,7 +226,7 @@ An issue is written for the maintainer first and the implementer second. Read th
 
 Before you plan an issue with the maintainer, check that its claims still hold on `main`. Where one does not, correct the body so it stays a current statement, and comment on the issue saying what changed and why.
 
-When you implement an issue on your own, check its claims the same way, but never edit it. Tell drift from substance. Drift is a moved line or a renamed private item: note it in the pull request and carry on. Substance is a claim that no longer holds, or a fix that is no longer the best one: comment on the issue saying why and stop, without editing the issue or implementing.
+When you implement an issue on your own, check its claims the same way, but never edit it. Tell drift from substance. Drift is a stale claim that changes neither the fix nor an Accepted when item, such as a moved line or a renamed private item: note it in the pull request and carry on. Substance is a stale claim that changes the fix or an Accepted when item, or a fix that is no longer the best one: comment on the issue saying why and stop, without editing the issue or implementing.
 
 ## Testing
 

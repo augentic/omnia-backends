@@ -49,6 +49,12 @@ Pairs with omnia 0.39.x.
     one over 4 MiB `invalid`, where each answered `ok`;
   - a `grpc_url` passed in code through `ConnectOptions` is ignored.
 
+### Fixed
+
+- `omnia-azure-blob` checks a container exists when it is opened, so opening
+  a missing one fails as `not-found`, at one request per open
+  ([#202](https://github.com/augentic/omnia-backends/issues/202)).
+
 ---
 
 Release notes for previous releases can be found on the respective release

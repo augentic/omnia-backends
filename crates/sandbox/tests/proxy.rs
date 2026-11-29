@@ -294,12 +294,13 @@ async fn environment() {
     }
 }
 
-// --- Inside the session (macOS) ---
+// --- Inside the session ---
 
 // With the kernel closing the network to loopback, the proxy is the one way
 // out. Nothing resolves inside, a direct connect fails, and a tunnel to a
-// listed host carries bytes.
-#[cfg(target_os = "macos")]
+// listed host carries bytes. On Linux, loopback is 127.0.0.1 and ::1 alone,
+// however a v4 address is spelled. A server there is held without
+// accepting, since the kernel completes the handshake on its own.
 #[tokio::test]
 async fn confined_egress() {
     let workspace = tempfile::tempdir().expect("a workspace");
@@ -336,6 +337,55 @@ async fn confined_egress() {
         .await
         .expect("the probe answers");
     assert!(output.status.success(), "the tunnel: {}", String::from_utf8_lossy(&output.stderr));
+
+    // a direct connect by address, on Linux
+    #[cfg(target_os = "linux")]
+    {
+        let held = |address: SocketAddr| {
+            let listener = std::net::TcpListener::bind(address)
+                .unwrap_or_else(|error| panic!("a server on {address}: {error}"));
+            let port = listener.local_addr().expect("its address").port();
+            (listener, port)
+        };
+        let (_v4, v4) = held(SocketAddr::new(ip("127.0.0.1"), 0));
+        let (_v6, v6) = held(SocketAddr::new(ip("::1"), 0));
+        let (_beside, beside) = held(SocketAddr::new(ip("127.0.0.2"), 0));
+        let own = own_address().map(|address| (address, held(SocketAddr::new(address, 0))));
+        let inside = async |address: &str| {
+            let session = support::granted(&sandbox, Some(&tree), &grant).await;
+            support::sh(&session, &format!("./probe connect '{address}'"))
+                .output(bound)
+                .await
+                .expect("the probe answers")
+        };
+
+        let mut local = vec![format!("127.0.0.2:{beside}"), format!("[::ffff:127.0.0.2]:{beside}")];
+        local.extend(
+            own.iter().map(|(address, (_, port))| SocketAddr::new(*address, *port).to_string()),
+        );
+        for address in &local {
+            let control = support::probe_outside(&tree, &["connect", address.as_str()]);
+            assert!(
+                control.status.success(),
+                "{address} outside: {}",
+                support::text(&control.stderr)
+            );
+        }
+        let documentation = ["192.0.2.1:80", "[2001:db8::1]:80"].map(str::to_owned);
+        for address in documentation.iter().chain(&local) {
+            let output = inside(address).await;
+            let stderr = support::text(&output.stderr);
+            assert!(!output.status.success(), "{address} was reached inside");
+            assert!(stderr.contains("EACCES"), "{address}: {stderr}");
+        }
+
+        for address in
+            [format!("127.0.0.1:{v4}"), format!("[::ffff:127.0.0.1]:{v4}"), format!("[::1]:{v6}")]
+        {
+            let output = inside(&address).await;
+            assert!(output.status.success(), "{address}: {}", support::text(&output.stderr));
+        }
+    }
 }
 
 // Loopback is every session's, so one session reaches another's proxy. It

@@ -1,6 +1,7 @@
-//! The Linux kernel boundary: a Landlock ruleset over the filesystem and two
-//! seccomp filters over the syscalls, built in the parent and applied in
-//! the child before it runs the program.
+//! The Linux kernel boundary: a Landlock ruleset over the filesystem and
+//! TCP, and seccomp filters over the syscalls, built in the parent and
+//! applied in the child before it runs the program. The host's supervisor
+//! makes a session's TCP connects, to loopback alone.
 
 // Lifted from heel 0.3.0, `src/platform/linux/{mod,landlock_rules,
 // seccomp_filter}.rs`, Copyright (c) 2025 Lexo Liu, MIT OR Apache-2.0:
@@ -10,6 +11,8 @@
 //   failure
 // - a system path skipped when absent, a granted one refused
 // - `clone3` refused with `ENOSYS` in a filter of its own
+
+mod supervisor;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -28,10 +31,11 @@ use seccompiler::{
 };
 use tokio::process::Command;
 
+use self::supervisor::Handoff;
 use crate::session::{Place, Root};
 
-// The first ABI that fences TCP, which the follow-ups build on. Its kernel,
-// 6.7, carries every filesystem right the ruleset handles.
+// The first ABI that fences TCP. Its kernel, 6.7, carries every filesystem
+// right the ruleset handles and every call the supervisor makes.
 const REQUIRED: ABI = ABI::V4;
 const OSRELEASE: &str = "/proc/sys/kernel/osrelease";
 const PTRACE_SCOPE: &str = "/proc/sys/kernel/yama/ptrace_scope";
@@ -68,7 +72,9 @@ impl Linux {
             )));
         }
 
-        // yama, so `/proc/<pid>/mem` of a same-uid process stays closed
+        // yama at 1, so `/proc/<pid>/mem` of a same-uid process stays closed
+        // to all but its ancestors, and the supervisor reads a session's
+        // processes as their ancestor
         let scope = tokio::fs::read_to_string(PTRACE_SCOPE)
             .await
             .with_context(|| format!("`kernel.yama.ptrace_scope` is unset: {PTRACE_SCOPE}"))?;
@@ -77,7 +83,7 @@ impl Linux {
             .parse()
             .with_context(|| format!("`kernel.yama.ptrace_scope` reads {scope:?}"))?;
 
-        ensure!(scope >= 1, "`kernel.yama.ptrace_scope` is {scope}; 1 or more is required");
+        ensure!(scope == 1, "`kernel.yama.ptrace_scope` is {scope}; 1 is required");
 
         let filters = Filters::compile(true)?;
         let bounded = Filters::compile(false)?;
@@ -108,6 +114,7 @@ impl Linux {
         let mut ruleset = Some(Self::ruleset(place)?);
         let filters = if place.network { &self.filters } else { &self.bounded };
         let mut filters = Some(filters.clone());
+        let handoff = place.network.then(Handoff::start).transpose()?;
 
         // SAFETY: the hook applies rules built here and allocates only on its
         // failure path.
@@ -124,7 +131,8 @@ impl Linux {
                 if status.ruleset != RulesetStatus::FullyEnforced {
                     return Err(io::Error::other("Landlock did not enforce the ruleset whole"));
                 }
-                filters.take().ok_or_else(|| io::Error::other("filters spent"))?.apply()
+                filters.take().ok_or_else(|| io::Error::other("filters spent"))?.apply()?;
+                handoff.as_ref().map_or(Ok(()), Handoff::listen)
             });
         }
 
@@ -133,21 +141,21 @@ impl Linux {
 
     fn ruleset(place: &Place<'_>) -> Result<RulesetCreated> {
         let abi = REQUIRED;
-        let handled = Ruleset::default()
-            .set_compatibility(CompatLevel::HardRequirement)
-            .handle_access(AccessFs::from_all(abi));
 
-        // no network: TCP handled with no rule to admit any of it, beside
-        // the filter that opens no socket
-        let handled = if place.network {
-            handled
+        // TCP handled with no rule to admit any, so a session's socket
+        // connects through the supervisor alone, and a process with no
+        // network binds none either
+        let tcp = if place.network {
+            BitFlags::from(AccessNet::ConnectTcp)
         } else {
-            handled.and_then(|ruleset| {
-                ruleset.handle_access(AccessNet::BindTcp | AccessNet::ConnectTcp)
-            })
+            AccessNet::BindTcp | AccessNet::ConnectTcp
         };
-        let mut ruleset =
-            handled.and_then(Ruleset::create).context("creating the Landlock ruleset")?;
+        let mut ruleset = Ruleset::default()
+            .set_compatibility(CompatLevel::HardRequirement)
+            .handle_access(AccessFs::from_all(abi))
+            .and_then(|ruleset| ruleset.handle_access(tcp))
+            .and_then(Ruleset::create)
+            .context("creating the Landlock ruleset")?;
 
         // the system, each path as the distribution lays it
         let executable = AccessFs::ReadFile | AccessFs::ReadDir | AccessFs::Execute;
@@ -304,7 +312,8 @@ const TIOCLINUX: u64 = 0x541C;
 // process with no network opens no socket of any family. No process makes a
 // datagram socket pair, which can still send to any datagram unix socket by
 // its address. A stream pair, which Node gives its children, stays tied to
-// its peer.
+// its peer. No process sends with `MSG_FASTOPEN`, which connects a TCP
+// socket without the `connect` the supervisor answers.
 fn denied(network: bool) -> Result<BTreeMap<i64, Vec<SeccompRule>>> {
     const OUTRIGHT: &[i64] = &[
         libc::SYS_ptrace,
@@ -369,6 +378,10 @@ fn denied(network: bool) -> Result<BTreeMap<i64, Vec<SeccompRule>>> {
         libc::SYS_ioctl,
         vec![rule(vec![request(TIOCSTI)?])?, rule(vec![request(TIOCLINUX)?])?],
     );
+    for (syscall, flags) in [(libc::SYS_sendto, 3), (libc::SYS_sendmsg, 2), (libc::SYS_sendmmsg, 3)]
+    {
+        rules.insert(syscall, vec![rule(vec![masked(flags, flag(libc::MSG_FASTOPEN))?])?]);
+    }
     Ok(rules)
 }
 
@@ -392,12 +405,15 @@ fn socket_type(value: libc::c_int) -> Result<SeccompCondition> {
     .context("a seccomp condition")
 }
 
-// Landlock sees TCP alone, so the rest is refused here:
+// A session's process opens a TCP socket over IPv4 or IPv6, or route
+// netlink, and nothing else. Landlock sees TCP alone, so the rest is
+// refused here:
 //
-// - a unix socket, a file or an abstract name, the session's own included,
-//   since seccomp cannot read the address it connects to
+// - every other family, a unix socket included since seccomp cannot read
+//   the address it connects to
 // - a raw or datagram socket
-// - a packet socket
+// - an inet socket of any protocol but TCP, Multipath TCP and SCTP among
+//   them
 // - netlink past the route family `getifaddrs` reads
 fn sockets() -> Result<Vec<SeccompRule>> {
     // The obsolete type the kernel still turns into a packet socket when
@@ -412,14 +428,22 @@ fn sockets() -> Result<Vec<SeccompRule>> {
         SOCK_PACKET,
     ];
     let mut rules = vec![
-        rule(vec![dword(0, libc::AF_UNIX)?])?,
-        rule(vec![dword(0, libc::AF_PACKET)?])?,
+        rule(vec![
+            not_dword(0, libc::AF_INET)?,
+            not_dword(0, libc::AF_INET6)?,
+            not_dword(0, libc::AF_NETLINK)?,
+        ])?,
         rule(vec![dword(0, libc::AF_NETLINK)?, not_dword(2, libc::NETLINK_ROUTE)?])?,
     ];
     for domain in [libc::AF_INET, libc::AF_INET6] {
         for kind in OTHER_TYPES {
             rules.push(rule(vec![dword(0, domain)?, socket_type(kind)?])?);
         }
+        rules.push(rule(vec![
+            dword(0, domain)?,
+            not_dword(2, 0)?,
+            not_dword(2, libc::IPPROTO_TCP)?,
+        ])?);
     }
     Ok(rules)
 }

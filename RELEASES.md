@@ -55,6 +55,23 @@ Pairs with omnia 0.39.x.
 - `omnia-nats` refuses a `NATS_ADDR` that carries a user name or password,
   which async-nats never sent. Sign in with `NATS_JWT` and `NATS_SEED`
   ([#216](https://github.com/augentic/omnia-backends/issues/216)).
+- On Linux, `omnia-sandbox` requires `kernel.yama.ptrace_scope` to be
+  exactly 1, where 2 and 3 were accepted, since the host reads a session's
+  processes as their ancestor. A host already under a seccomp filter with a
+  listener, as a container runtime's syscall interception installs, can no
+  longer spawn a session's program
+  ([#212](https://github.com/augentic/omnia-backends/issues/212)).
+- On Linux, a model session's programs reach loopback at `127.0.0.1` and
+  `::1` alone. A connect to the rest of `127.0.0.0/8`, such as the
+  `127.0.1.1` Debian and Ubuntu map the machine's name to, or to one of the
+  machine's own addresses, fails with `EACCES`. So does every connect from a
+  program that leaves the session's process tree or makes itself
+  non-dumpable
+  ([#212](https://github.com/augentic/omnia-backends/issues/212)).
+- On Linux, a model session's programs open only IPv4 and IPv6 TCP sockets
+  and route netlink. A Multipath TCP, SCTP, vsock or any other socket fails
+  with `EPERM`, as does a send with `MSG_FASTOPEN`, which is TCP fast open
+  ([#212](https://github.com/augentic/omnia-backends/issues/212)).
 
 ### Deprecated
 
@@ -140,6 +157,13 @@ Pairs with omnia 0.39.x.
   call from any process that could reach loopback to Cursor's servers,
   another backend's model session among them
   ([#213](https://github.com/augentic/omnia-backends/issues/213)).
+- On Linux, `omnia-sandbox` holds a model session's TCP to loopback, as
+  macOS already did. Landlock refuses every connect a session's program
+  makes, and the host makes those to `127.0.0.1` and `::1` for it, so the
+  egress proxy is the one way out. Every release up to 0.32.1 let a
+  session's programs connect over TCP to any address, past the proxy and
+  the grant's `egress` list, by ignoring the proxy variables
+  ([#212](https://github.com/augentic/omnia-backends/issues/212)).
 
 ---
 

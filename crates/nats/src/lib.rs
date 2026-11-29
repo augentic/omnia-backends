@@ -93,7 +93,7 @@ pub struct ConnectOptions {
     ///
     /// It carries no user name or password: [`jwt`](Self::jwt) and
     /// [`seed`](Self::seed) sign in.
-    #[env(from = "NATS_ADDR", default = "demo.nats.io")]
+    #[env(from = "NATS_ADDR")]
     pub address: String,
     /// Optional topics for subscription mode.
     #[env(from = "NATS_TOPICS", with = omnia::env::list)]

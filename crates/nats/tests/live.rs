@@ -19,7 +19,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use async_nats::jetstream::{self, kv};
 use omnia::{Connect, ExitStatus};
 use omnia_nats::{Client, ConnectOptions};
@@ -37,15 +37,6 @@ test_programs::foreach_keyvalue!();
 test_programs::foreach_blobstore!();
 
 const LEGACY: &str = "omnia-legacy";
-
-// The state rows empty two buckets, the blob rows create a dozen object
-// stores, and the upgrade replaces a bucket, so none runs against the public
-// server `NATS_ADDR` defaults to.
-fn local() -> Result<ConnectOptions> {
-    let options = ConnectOptions::load_env()?;
-    ensure!(options.address != "demo.nats.io", "set NATS_ADDR to a local server");
-    Ok(options)
-}
 
 async fn connect(mut options: ConnectOptions, buckets: &[&str]) -> Result<Client> {
     options.buckets = buckets.iter().map(|&bucket| bucket.to_owned()).collect();
@@ -72,7 +63,7 @@ async fn publish() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live: empties the `default` and `second` buckets of a local NATS server (NATS_ADDR); run with --run-ignored"]
 async fn keyvalue_state_store() -> Result<()> {
-    let client = connect(local()?, &["default", "second"]).await?;
+    let client = connect(ConnectOptions::load_env()?, &["default", "second"]).await?;
     for name in ["default", "second"] {
         empty(&client.open_bucket(name.to_owned()).await?).await?;
     }
@@ -171,7 +162,7 @@ async fn keyvalue_contention() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live: replaces the `omnia-legacy` bucket of a local NATS server (NATS_ADDR); run with --run-ignored"]
 async fn keyvalue_upgrade() -> Result<()> {
-    let options = local()?;
+    let options = ConnectOptions::load_env()?;
     let jetstream = jetstream::new(async_nats::connect(&options.address).await?);
     if jetstream.get_key_value(LEGACY).await.is_ok() {
         jetstream.delete_key_value(LEGACY).await?;
@@ -197,7 +188,7 @@ async fn keyvalue_upgrade() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live: creates object stores on a local NATS server (NATS_ADDR); run with --run-ignored"]
 async fn blobstore_blob_store() -> Result<()> {
-    let client = Client::connect_with(local()?).await?;
+    let client = <Client as Connect>::connect().await?;
     let scope = format!("omnia-live-{}", std::process::id());
     let backends = Backends::defaults().await.blobstore(client.clone());
 

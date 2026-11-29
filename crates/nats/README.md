@@ -55,7 +55,7 @@ MSRV: Rust 1.100
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `NATS_ADDR` | no | `demo.nats.io` | NATS server address. It takes no user name or password, and one that carries them is refused at startup: `NATS_JWT` and `NATS_SEED` sign in |
+| `NATS_ADDR` | yes | | NATS server address. It takes no user name or password, and one that carries them is refused at startup: `NATS_JWT` and `NATS_SEED` sign in |
 | `NATS_TOPICS` | no | | Comma-separated subscription topics |
 | `NATS_TOPIC_PREFIX` | no | | Prefix prepended to every published and subscribed topic, and stripped from delivered subjects |
 | `NATS_JWT` | no | | JWT for authentication |
@@ -96,10 +96,13 @@ let client = Client::connect_with(options).await?;
 ## Tests
 
 [`tests/connect.rs`](tests/connect.rs) needs no server, so it runs in CI.
-`address_credentials` starts the backend with a `NATS_ADDR` carrying a
-password, then with two lists of servers, one carrying it in its second
-server and one in a first server with no scheme. It checks that each is
-refused and that no log line or span field carries the password.
+
+- `no_address` calls `ConnectOptions::load_from` with no variables set, and
+  checks that it fails naming `NATS_ADDR`.
+- `address_credentials` starts the backend with a `NATS_ADDR` carrying a
+  password, then with two lists of servers, one carrying it in its second
+  server and one in a first server with no scheme. It checks that each is
+  refused and that no log line or span field carries the password.
 
 ## Live tests
 
@@ -112,7 +115,7 @@ opened. Every test is `#[ignore]`d so it never runs in CI.
 
 The state rows first empty the `default` and `second` buckets, and the blob rows
 create object stores prefixed `omnia-live-<pid>`, so run a local server with
-JetStream. The rows and `keyvalue_upgrade` refuse the default `demo.nats.io`:
+JetStream:
 
 ```bash
 nats-server -js -sd "$(mktemp -d)" &

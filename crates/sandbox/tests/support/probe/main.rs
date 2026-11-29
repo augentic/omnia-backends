@@ -19,6 +19,8 @@ fn main() -> ExitCode {
         "unix" => unix(&args.next().unwrap_or_default()),
         "resolve" => resolve(&args.next().unwrap_or_default()),
         "tunnel" => tunnel(&args.next().unwrap_or_default()),
+        #[cfg(target_os = "linux")]
+        "connect" => connect(&args.next().unwrap_or_default()),
         #[cfg(target_os = "macos")]
         "procargs" => procargs(&args.next().unwrap_or_default()),
         #[cfg(target_os = "linux")]
@@ -124,6 +126,17 @@ fn tunnel(target: &str) -> Result<String, String> {
     if &echoed == b"ping" { Ok(status) } else { Err(format!("echoed {echoed:?}")) }
 }
 
+// One TCP connect to `address`, given up after two seconds, as a client
+// that ignores the proxy makes it.
+#[cfg(target_os = "linux")]
+fn connect(address: &str) -> Result<String, String> {
+    let address: std::net::SocketAddr =
+        address.parse().map_err(|error| format!("not an address {address:?}: {error}"))?;
+    TcpStream::connect_timeout(&address, std::time::Duration::from_secs(2))
+        .map_err(|error| syscall::named(&error))?;
+    Ok("connected".to_owned())
+}
+
 // A connect to the unix socket a host process listens on at `address`, a
 // path or, on Linux, `@` and an abstract name.
 fn unix(address: &str) -> Result<String, String> {
@@ -190,6 +203,7 @@ mod syscall {
         match name {
             "socket" => socket(arg(0), arg(1)),
             "socketpair" => socketpair(arg(0), arg(1)),
+            "sendto-fastopen" => sendto_fastopen(),
             "ptrace" => ptrace(),
             "io-uring" => io_uring(),
             "unshare" => unshare(),
@@ -227,14 +241,17 @@ mod syscall {
     }
 
     // `socket <domain> <type[+flag..]>`: `inet dgram`, `inet
-    // dgram+nonblock+cloexec`, `netlink-audit raw`, `netlink-route raw`.
+    // dgram+nonblock+cloexec`, `netlink-audit raw`, `netlink-route raw`,
+    // `mptcp stream`, `vsock stream`.
     fn socket(domain: &str, kind: &str) -> Result<String, String> {
         let (domain, protocol) = match domain {
             "inet" => (libc::AF_INET, 0),
             "inet6" => (libc::AF_INET6, 0),
+            "mptcp" => (libc::AF_INET, libc::IPPROTO_MPTCP),
             "netlink-route" => (libc::AF_NETLINK, libc::NETLINK_ROUTE),
             "netlink-audit" => (libc::AF_NETLINK, libc::NETLINK_AUDIT),
             "packet" => (libc::AF_PACKET, 0),
+            "vsock" => (libc::AF_VSOCK, 0),
             other => return Err(format!("unknown domain `{other}`")),
         };
         // SAFETY: three integers in, a descriptor or -1 out.
@@ -279,6 +296,45 @@ mod syscall {
             unsafe { libc::close(fd) };
         }
         Ok("socketpair".to_owned())
+    }
+
+    // A send that connects as it sends, which no `connect` call carries. The
+    // socket is non-blocking and the address reserved for documentation, so
+    // the row never waits on an answer.
+    fn sendto_fastopen() -> Result<String, String> {
+        let family =
+            libc::sa_family_t::try_from(libc::AF_INET).map_err(|error| error.to_string())?;
+        let address = libc::sockaddr_in {
+            sin_family: family,
+            sin_port: 80u16.to_be(),
+            sin_addr: libc::in_addr {
+                s_addr: u32::from(std::net::Ipv4Addr::new(192, 0, 2, 1)).to_be(),
+            },
+            sin_zero: [0; 8],
+        };
+        let length = libc::socklen_t::try_from(size_of::<libc::sockaddr_in>())
+            .map_err(|error| error.to_string())?;
+        // SAFETY: three integers in, a descriptor or -1 out.
+        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, 0) };
+        if fd < 0 {
+            return Err(refused());
+        }
+        let byte = 0u8;
+        // SAFETY: one live byte, and a live address of the length passed.
+        let sent = unsafe {
+            libc::sendto(
+                fd,
+                (&raw const byte).cast(),
+                1,
+                libc::MSG_FASTOPEN,
+                (&raw const address).cast(),
+                length,
+            )
+        };
+        let answer = if sent < 0 { Err(refused()) } else { Ok(sent.to_string()) };
+        // SAFETY: the descriptor was just opened.
+        unsafe { libc::close(fd) };
+        answer
     }
 
     fn ptrace() -> Result<String, String> {

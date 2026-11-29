@@ -119,10 +119,10 @@ async fn model_lend() {
 }
 
 // The guest moves its lend, the fake's home, aside and links the name out of
-// the mount during the opening `Send`, and the process dies before it
-// answers. The restart is prepared from the directory the completion holds,
-// not from its name: process 2 works in `held`, its agent is created there,
-// and nothing reaches past the link.
+// the mount from inside its tool, and the process dies once that call is
+// answered. A tool has run, so the loss fails the completion. The log is
+// read from `held`, where the guest moved the home; the process writes
+// nothing after the swap, and nothing reaches past the link.
 #[tokio::test]
 async fn model_lend_swap() {
     let escape = scratch();
@@ -131,18 +131,20 @@ async fn model_lend_swap() {
     let client = spawning(&fake, 1).await;
     let name = escape.path().file_name().expect("a scratch has a name").to_string_lossy();
     let target = format!("../{name}");
-    run_guest_lending(test_programs::MODEL_LEND_SWAP, &["tree", &target], &client, [fake.outer()])
-        .await;
+    run_guest_lending(
+        test_programs::MODEL_LEND_SWAP,
+        &["tree", &target, "cursor-sdk-bridge exited"],
+        &client,
+        [fake.outer()],
+    )
+    .await;
     fake.moved("held");
     await_gone(&fake).await;
 
+    assert!(fake.home().join("log.jsonl").is_file(), "the log is at held");
     let log = fake.log();
     let workers = log.workers();
-    assert_eq!(workers.len(), 2, "the completion restarted once: {}", log.summary());
-    let held = fake.home().to_string_lossy();
-    let created = workers[1].saw(Rpc::CreateAgent)[0];
-    assert_eq!(created.text("cwd"), held, "{}", created.arg);
-    assert_eq!(created.text("currentDir"), held, "{}", created.arg);
+    assert_eq!(workers.len(), 1, "a tool had run, so nothing restarted: {}", log.summary());
     let escaped = std::fs::read_dir(escape.path()).expect("reading the escape").count();
     assert_eq!(escaped, 0, "nothing passed the link");
 }

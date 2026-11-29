@@ -169,6 +169,7 @@ impl Registration {
                 tool_host,
                 declared,
                 abort: Some(abort),
+                called: false,
             },
         );
         Route {
@@ -210,6 +211,11 @@ impl Route {
         (&mut self.aborted)
             .await
             .unwrap_or_else(|_closed| unreachable!("route gone under its guard"))
+    }
+
+    // Whether a declared tool has been handed to the guest.
+    pub(crate) fn called(&self) -> bool {
+        self.routes.called(&self.agent_id)
     }
 }
 
@@ -353,6 +359,8 @@ impl Routes {
             return respond(codec, &json!({ "error": failure }));
         }
 
+        self.mark_called(&call.agent_id);
+
         match target.tool_host.call_tool(call.tool_name.clone(), call.args.to_string()).await {
             Ok(Ok(output)) => respond(codec, &wrap_output(&output)),
             Ok(Err(failure)) => respond(codec, &json!({ "error": failure })),
@@ -362,6 +370,16 @@ impl Routes {
                 connect_error(StatusCode::CONFLICT, "aborted", &message)
             }
         }
+    }
+
+    fn mark_called(&self, agent_id: &str) {
+        if let Some(target) = lock(&self.entries).get_mut(agent_id) {
+            target.called = true;
+        }
+    }
+
+    fn called(&self, agent_id: &str) -> bool {
+        lock(&self.entries).get(agent_id).is_some_and(|target| target.called)
     }
 
     fn target(&self, agent_id: &str) -> Option<TargetGuard> {
@@ -390,6 +408,8 @@ struct Target {
     tool_host: Arc<dyn ToolHost>,
     declared: Vec<String>,
     abort: Option<oneshot::Sender<String>>,
+    // Set once a declared tool is handed to the guest, before that call runs.
+    called: bool,
 }
 
 struct TargetGuard {

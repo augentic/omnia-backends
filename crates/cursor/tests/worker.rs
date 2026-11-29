@@ -3,8 +3,8 @@
 //! fake `cursor-sdk-bridge`, then asserts the fake's per-agent RPC sequence
 //! and every spawned process gone within a stated bound. No row drives
 //! `Client::complete` from the test. The restart rows pin the one retry the
-//! client makes — a worker lost before any candidate reached the guest — and
-//! that no other loss earns one.
+//! client makes — a worker lost before any tool has been called — and that
+//! no other loss earns one.
 
 mod support;
 
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 use http::Method;
 use omnia::Connect as _;
 use omnia_cursor::{Client, ConnectOptions};
+use omnia_test::host::scratch;
 use omnia_wasi_model::{Limits, ModelClient};
 use serde_json::json;
 use support::fake_bridge::{
@@ -21,8 +22,8 @@ use support::fake_bridge::{
 };
 use support::harness::{
     AT_ONCE, CALLBACK_PATH, GONE, STARTUP, await_forked_gone, await_gone, await_gone_within,
-    await_process_gone, callback, connect, expect_error, options, run_guest, sole_agent, spawning,
-    under_home,
+    await_process_gone, callback, connect, expect_error, options, run_guest, run_guest_lending,
+    sole_agent, spawning, under_home,
 };
 use tokio::task::JoinHandle;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -651,6 +652,30 @@ async fn shell_stalls() {
     assert_eq!(sequence, CANCELLED);
 }
 
+// The stream has shown the shell starting a command, and the process dies.
+// The command ran in the worker, where a restart would run it again.
+#[tokio::test]
+async fn killed_in_shell() {
+    let fake = Spawnable::new(
+        &Config::started("shell", json!({ "command": "cargo test" }))
+            .fault_on(1, Fault::KillAfterStarted),
+    );
+    let client = connect(ConnectOptions {
+        timeout_secs: 2,
+        ..with_window(WINDOW, 1)
+    })
+    .await;
+    expect_error(KILLED, &[], &client).await;
+    await_gone_within(&fake, AT_ONCE).await;
+
+    let log = fake.log();
+    let workers = log.workers();
+    assert_eq!(workers.len(), 1, "a shell command had started: {}", log.summary());
+    let (_, sequence) = sole_agent(&log);
+    assert_eq!(sequence, [Rpc::CreateAgent, Rpc::Send]);
+    killed(&workers[0]);
+}
+
 // A guest tool the agent named `shell` rides under the bridge's `mcp`, a
 // tool like any other: a stall on it is the window's to end, not the cap's.
 #[tokio::test]
@@ -770,6 +795,64 @@ async fn killed_after_candidate() {
         sends[1].arg
     );
     killed(&workers[0]);
+}
+
+// The guest's tool has been called and answered, and the process dies with
+// the call. A second attempt would call it again, so the loss stands.
+#[tokio::test]
+async fn killed_after_tool() {
+    let fake = Spawnable::new(&Config::tool("lookup").fault_on(1, Fault::KillAfterCallback));
+    let client = spawning(&fake, 1).await;
+    expect_error(KILLED, &["tools"], &client).await;
+    await_gone_within(&fake, AT_ONCE).await;
+
+    let log = fake.log();
+    let workers = log.workers();
+    assert_eq!(workers.len(), 1, "a guest tool had run: {}", log.summary());
+    let (_, sequence) = sole_agent(&log);
+    assert_eq!(sequence, [Rpc::CreateAgent, Rpc::Send]);
+    killed(&workers[0]);
+}
+
+// The workspace moves, and the process dies, before any tool runs. The
+// restart is prepared from the directory the completion holds: process 2
+// works in `held`, and nothing reaches past the link. The park is not
+// released; the process reads its releases through the name the link now
+// occupies.
+#[tokio::test]
+async fn killed_after_move() {
+    let escape = scratch();
+    let config = Config::echo().fault_on(1, Fault::Park(Point::CreateAgent));
+    let mut fake = Spawnable::nested(&config, "tree");
+    let client = spawning(&fake, 1).await;
+    let outer = fake.outer();
+    let guest = {
+        let client = client.clone();
+        tokio::spawn(async move {
+            run_guest_lending(test_programs::MODEL_LEND, &["./tree"], &client, [outer]).await;
+        })
+    };
+
+    fake.await_parked(Point::CreateAgent, 1).await;
+    let root = fake.home().parent().expect("the home sits in its mount").to_path_buf();
+    std::fs::rename(fake.home(), root.join("held")).expect("move the lent directory aside");
+    std::os::unix::fs::symlink(escape.path(), root.join("tree"))
+        .expect("link the lent name out of the mount");
+    fake.moved("held");
+    fake_bridge::kill(fake.log().workers()[0].pid);
+
+    guest.await.expect("the lend guest finishes");
+    await_gone(&fake).await;
+
+    let log = fake.log();
+    let workers = log.workers();
+    assert_eq!(workers.len(), 2, "the completion restarted once: {}", log.summary());
+    let held = fake.home().to_string_lossy();
+    let created = workers[1].saw(Rpc::CreateAgent)[0];
+    assert_eq!(created.text("cwd"), held, "{}", created.arg);
+    assert_eq!(created.text("currentDir"), held, "{}", created.arg);
+    let escaped = std::fs::read_dir(escape.path()).expect("reading the escape").count();
+    assert_eq!(escaped, 0, "nothing passed the link");
 }
 
 // The opening reply was narration, not JSON, so the nudge went on the same

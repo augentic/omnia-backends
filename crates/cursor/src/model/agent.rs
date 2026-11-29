@@ -56,6 +56,9 @@ pub struct Agent {
     cancel: CancellationToken,
     completion: Completion,
     route: Route,
+    // A tool the stream has shown starting. `follow` drops its log when the
+    // run fails, and whether to restart is decided from that failure.
+    tools_started: bool,
 }
 
 impl Agent {
@@ -143,6 +146,7 @@ impl Agent {
             cancel,
             completion,
             route,
+            tools_started: false,
         })
     }
 
@@ -156,7 +160,9 @@ impl Agent {
         loop {
             let response = match self.send(round, &prompt).await {
                 Ok(response) => response,
-                Err(error) if opening => return Err(Unanswered::opening(error)),
+                Err(error) if opening && !self.tool_called() => {
+                    return Err(Unanswered::opening(error));
+                }
                 Err(error) => return Err(Unanswered::settled(error)),
             };
             opening = false;
@@ -215,6 +221,11 @@ impl Agent {
 
             round += 1;
         }
+    }
+
+    // A guest tool already handed off, or any tool the stream showed starting.
+    fn tool_called(&self) -> bool {
+        self.tools_started || self.route.called()
     }
 
     // One `Send` to its answer, booked on the completion either way
@@ -277,6 +288,7 @@ impl Agent {
                 message = self.handle.worker().fail_on_exit(stream.next()) => {
                     let Some(message) = message? else { break };
                     log.observe_message(&message);
+                    self.tools_started |= log.tool_calls() > 0;
                     self.completion.thought(log.thought());
                     self.advance(activity, log.phase());
                     if self.handle.run_id.is_none() {
@@ -468,9 +480,9 @@ async fn call(method: &'static str, rpc: impl Future<Output = Result<()>>) {
     }
 }
 
-// No answer: the failure, and whether it struck while the completion was
-// opening — in `CreateAgent` or the opening `Send` — before anything the
-// guest asked for has run
+// No answer: the failure, and whether the completion may be started over.
+// `opening` is a loss during `CreateAgent` or the opening `Send`, before a
+// guest tool was handed off and before the stream showed a tool starting.
 pub struct Unanswered {
     error: anyhow::Error,
     opening: bool,
@@ -496,7 +508,8 @@ impl Unanswered {
         self.error
     }
 
-    // Retryable if worker lost before the opening prompt was answered: nothing said twice
+    // One fresh worker: the loss is an exit or a dropped connection, and
+    // `opening` still holds, so a second attempt repeats no tool.
     pub fn restartable(&self) -> bool {
         self.opening && Outcome::of(&self.error).lost_worker()
     }

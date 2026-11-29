@@ -3625,7 +3625,7 @@ dependencies = [
 [[package]]
 name = "omnia"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "futures",
@@ -3724,7 +3724,7 @@ dependencies = [
 [[package]]
 name = "omnia-cli"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "clap",
@@ -3733,7 +3733,7 @@ dependencies = [
 [[package]]
 name = "omnia-compile"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "wasmtime",
@@ -3742,7 +3742,7 @@ dependencies = [
 [[package]]
 name = "omnia-core"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "cap-fs-ext",
@@ -3871,7 +3871,7 @@ dependencies = [
 [[package]]
 name = "omnia-guest-macros"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3881,7 +3881,7 @@ dependencies = [
 [[package]]
 name = "omnia-host-macros"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3910,7 +3910,7 @@ dependencies = [
 [[package]]
 name = "omnia-link"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "omnia-core",
@@ -3970,7 +3970,7 @@ dependencies = [
 [[package]]
 name = "omnia-plugin"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "cap-std",
@@ -4050,7 +4050,7 @@ dependencies = [
 [[package]]
 name = "omnia-sdk"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "axum",
@@ -4080,7 +4080,7 @@ dependencies = [
 [[package]]
 name = "omnia-test"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4107,13 +4107,14 @@ dependencies = [
  "opentelemetry_sdk",
  "serde_json",
  "tempfile",
+ "tracing",
  "tracing-subscriber",
 ]
 
 [[package]]
 name = "omnia-wasi-blobstore"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4128,7 +4129,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-config"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "futures",
@@ -4141,7 +4142,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-docstore"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "futures",
@@ -4155,7 +4156,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-http"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "base64ct",
@@ -4180,7 +4181,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-identity"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "futures",
@@ -4194,7 +4195,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-keyvalue"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "futures",
@@ -4208,7 +4209,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-messaging"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "futures",
@@ -4224,7 +4225,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-model"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "cap-std",
@@ -4242,7 +4243,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-otel"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "futures",
@@ -4260,7 +4261,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-sql"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "futures",
@@ -4277,7 +4278,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-types"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "omnia-core",
@@ -4287,7 +4288,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-vault"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "futures",
@@ -4301,7 +4302,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-vcs"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "cap-std",
@@ -4316,7 +4317,7 @@ dependencies = [
 [[package]]
 name = "omnia-wasi-websocket"
 version = "0.39.0"
-source = "git+https://github.com/augentic/omnia#9367fc691d57422c14cc82db1cc20aa71be6db64"
+source = "git+https://github.com/augentic/omnia#ae7015de33d7199cc820c95220d218d5c393fead"
 dependencies = [
  "anyhow",
  "dashmap 6.2.1",
@@ -4828,7 +4829,7 @@ version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be769465445e8c1474e9c5dac2018218498557af32d9ed057325ec9a41ae81bf"
 dependencies = [
- "heck 0.5.0",
+ "heck 0.4.1",
  "itertools 0.14.0",
  "log",
  "multimap",

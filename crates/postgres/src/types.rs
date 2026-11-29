@@ -135,7 +135,11 @@ impl fmt::Debug for PgType {
             Self::Binary(_) => "Binary",
         };
         let mut tuple = f.debug_tuple(name);
-        if self.is_null() { tuple.field(&None::<()>).finish() } else { tuple.finish_non_exhaustive() }
+        if self.is_null() {
+            tuple.field(&None::<()>).finish()
+        } else {
+            tuple.finish_non_exhaustive()
+        }
     }
 }
 

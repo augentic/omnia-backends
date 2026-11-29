@@ -426,9 +426,7 @@ impl Server {
             Script::Replies(replies) => Outcome::Finished(
                 replies.get(run.round).or_else(|| replies.last()).cloned().unwrap_or_default(),
             ),
-            Script::Tool { name, args, codec } => {
-                self.call_tool(run, tx, name, args, *codec).await
-            }
+            Script::Tool { name, args, codec } => self.call_tool(run, tx, name, args, *codec).await,
             Script::Paced {
                 every_ms,
                 frames,
@@ -484,8 +482,7 @@ impl Server {
     }
 
     async fn call_tool(
-        &self, run: &Run, tx: &mut Sender<Bytes, BoxError>, name: &str, args: &Value,
-        codec: Codec,
+        &self, run: &Run, tx: &mut Sender<Bytes, BoxError>, name: &str, args: &Value, codec: Codec,
     ) -> Outcome {
         let Some(callback) = &self.callback else {
             return Outcome::Failed("no --tool-callback-url to call the tool through".to_owned());

@@ -197,7 +197,11 @@ async fn model_check_corrected() {
         assert!(!event.contains(SECRET), "the correction reached a log line: {event}");
     }
 
-    let logged = connect(ConnectOptions { log_content: true, ..options(1) }).await;
+    let logged = connect(ConnectOptions {
+        log_content: true,
+        ..options(1)
+    })
+    .await;
     run_guest(test_programs::MODEL_CHECK_CORRECTED, &[], &logged).await;
     await_gone(&fake).await;
     let events = captured.events();
@@ -328,7 +332,11 @@ async fn model_tool_roundtrip() {
         assert!(!event.contains(SECRET), "the call's arguments reached a log line: {event}");
     }
 
-    let logged = connect(ConnectOptions { log_content: true, ..options(1) }).await;
+    let logged = connect(ConnectOptions {
+        log_content: true,
+        ..options(1)
+    })
+    .await;
     run_guest(test_programs::MODEL_TOOL_ROUNDTRIP, &[&args], &logged).await;
     await_gone(&fake).await;
     let events = captured.events();

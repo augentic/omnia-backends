@@ -360,7 +360,7 @@ impl RegistrySubscriber {
             PartitionerScheme::KafkaJs,
             Some(ConsumerOptions {
                 topics: vec![topic.clone()],
-                group_id: group.clone(),
+                group_id: Some(group.clone()),
             }),
             Some(registry_options),
         );
@@ -503,7 +503,7 @@ async fn at_least_once() -> Result<()> {
         PartitionerScheme::KafkaJs,
         Some(ConsumerOptions {
             topics: vec![topic.clone()],
-            group_id: group.clone(),
+            group_id: Some(group.clone()),
         }),
         None,
     ))
@@ -629,7 +629,7 @@ async fn reject() -> Result<()> {
         PartitionerScheme::KafkaJs,
         Some(ConsumerOptions {
             topics: vec![topic.clone()],
-            group_id: group.clone(),
+            group_id: Some(group.clone()),
         }),
         None,
     ))
@@ -667,7 +667,7 @@ async fn stop() -> Result<()> {
         PartitionerScheme::KafkaJs,
         Some(ConsumerOptions {
             topics: vec![topic.clone()],
-            group_id: group.clone(),
+            group_id: Some(group.clone()),
         }),
         None,
     ))
@@ -759,7 +759,7 @@ async fn registry_outage() -> Result<()> {
     let group = unique("omnia-live-registry-outage");
     let consumer = ConsumerOptions {
         topics: vec![topic.clone()],
-        group_id: group.clone(),
+        group_id: Some(group.clone()),
     };
 
     let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();

@@ -52,6 +52,7 @@ impl Connect for Client {
         );
 
         let mut config = ClientConfig::from(&options);
+        let subscription = options.consumer.map(ConsumerOptions::subscription).transpose()?;
 
         let shared = Shared::new();
         let producer = config
@@ -66,14 +67,8 @@ impl Connect for Client {
         let partitioner = Partitioner::new(options.partition_count, options.partitioner);
         let registry = options.registry.map(Registry::new).transpose()?;
 
-        let consumer = if let Some(consumer_options) = options.consumer {
-            ensure!(
-                !consumer_options.topics.is_empty()
-                    && consumer_options.topics.iter().all(|topic| !topic.trim().is_empty()),
-                "KAFKA_TOPICS must contain at least one non-empty topic"
-            );
-
-            config.set("group.id", consumer_options.group_id);
+        let consumer = if let Some((topics, group)) = subscription {
+            config.set("group.id", group);
             // the tracker stores resolved offsets for librdkafka to auto-commit
             config.set("enable.auto.offset.store", "false");
             config.set("enable.auto.commit", "true");
@@ -85,11 +80,8 @@ impl Connect for Client {
                 .create_with_context(KafkaContext::new(Arc::clone(&shared)))
                 .context("issue creating consumer")?;
 
-            let prefixed: Vec<String> = consumer_options
-                .topics
-                .iter()
-                .map(|topic| format!("{topic_prefix}{topic}"))
-                .collect();
+            let prefixed: Vec<String> =
+                topics.iter().map(|topic| format!("{topic_prefix}{topic}")).collect();
             let topics = prefixed.iter().map(String::as_str).collect::<Vec<_>>();
             consumer.subscribe(&topics).context("issue subscribing to topics")?;
             tracing::debug!("subscribed to topics: {topics:?}");
@@ -198,9 +190,27 @@ pub struct ConsumerOptions {
     /// Comma-separated topics to subscribe to.
     #[env(from = "KAFKA_TOPICS", with = omnia::env::list)]
     pub topics: Vec<String>,
-    /// Consumer group ID.
-    #[env(from = "KAFKA_CONSUMER_GROUP", default = "wrt-kafka-consumer")]
-    pub group_id: String,
+    /// Consumer group ID, required with `KAFKA_TOPICS`.
+    ///
+    /// [`Client::connect_with`] refuses a group that is `None` or blank.
+    #[env(from = "KAFKA_CONSUMER_GROUP")]
+    pub group_id: Option<String>,
+}
+
+impl ConsumerOptions {
+    // The topics and the group to subscribe with, refused where either is
+    // missing or blank.
+    fn subscription(self) -> Result<(Vec<String>, String)> {
+        ensure!(
+            !self.topics.is_empty() && self.topics.iter().all(|topic| !topic.trim().is_empty()),
+            "KAFKA_TOPICS must contain at least one non-empty topic"
+        );
+        let group = self
+            .group_id
+            .filter(|group| !group.trim().is_empty())
+            .context("KAFKA_CONSUMER_GROUP must name a consumer group when KAFKA_TOPICS is set")?;
+        Ok((self.topics, group))
+    }
 }
 
 /// Confluent Schema Registry configuration.

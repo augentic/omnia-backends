@@ -1,7 +1,7 @@
 mod lanes;
 
 use std::pin::pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -11,7 +11,7 @@ use rdkafka::consumer::{BaseConsumer, Consumer, ConsumerContext, Rebalance, Stre
 use rdkafka::error::KafkaError;
 use rdkafka::message::{Headers, OwnedMessage};
 use rdkafka::{ClientContext, Message as _};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 
 use self::lanes::{Lane, Lanes};
@@ -70,6 +70,9 @@ pub struct Shared {
     tracker: Mutex<Tracker>,
     sends: AtomicUsize,
     consumer: OnceLock<Weak<KafkaConsumer>>,
+    consuming: AtomicBool,
+    // the first send that failed delivery while consuming
+    failure: watch::Sender<Option<String>>,
 }
 
 impl Shared {
@@ -78,11 +81,18 @@ impl Shared {
             tracker: Mutex::new(Tracker::default()),
             sends: AtomicUsize::new(0),
             consumer: OnceLock::new(),
+            consuming: AtomicBool::new(false),
+            failure: watch::Sender::new(None),
         })
     }
 
     pub fn set_consumer(&self, consumer: &Arc<KafkaConsumer>) {
         let _ = self.consumer.set(Arc::downgrade(consumer));
+    }
+
+    // `false` once a consumer has started: a client consumes once.
+    pub fn start_consuming(&self) -> bool {
+        !self.consuming.swap(true, Ordering::AcqRel)
     }
 
     pub fn next_send_id(&self) -> SendId<'_> {
@@ -96,6 +106,39 @@ impl Shared {
     pub fn note_delivered(&self, id: usize) {
         let stored = self.tracker.lock().expect("tracker").note_delivered(id);
         self.store_offsets(&stored);
+    }
+
+    // A send that fails delivery while consuming is never noted, so no record
+    // done after it was numbered resolves, and the delivery loop ends with
+    // the first such failure for the restart to replay. With nothing
+    // consuming, no record waits on it.
+    pub fn note_failed(&self, id: usize, failure: String) {
+        if !self.consuming.load(Ordering::Acquire) {
+            self.note_delivered(id);
+            return;
+        }
+        self.failure.send_if_modified(|first| {
+            if first.is_some() {
+                return false;
+            }
+            *first = Some(failure);
+            true
+        });
+    }
+
+    // Resolves with the first failure `note_failed` recorded, including one
+    // recorded before the call.
+    fn failed(&self) -> impl Future<Output = anyhow::Error> + Send + use<> {
+        let mut failure = self.failure.subscribe();
+        async move {
+            let failure = failure
+                .wait_for(Option::is_some)
+                .await
+                .expect("`Shared` holds the sender")
+                .clone()
+                .unwrap_or_default();
+            anyhow!("{failure}; ending the consumer")
+        }
     }
 
     fn insert(&self, record: &OwnedMessage) -> Ticket {
@@ -193,8 +236,8 @@ pub fn records(consumer: &KafkaConsumer) -> impl Stream<Item = Result<OwnedMessa
     })
 }
 
-// Deliver `records` to `handler` until it stops, the stream ends, or a
-// record fails.
+// Deliver `records` to `handler` until it stops, the stream ends, a record
+// fails, or a send fails delivery.
 //
 // At most `IN_FLIGHT` records are with the handler at once, or the handler's
 // `max_in_flight` where it takes fewer, and records sharing a key go one at
@@ -206,12 +249,17 @@ pub fn records(consumer: &KafkaConsumer) -> impl Stream<Item = Result<OwnedMessa
 // a record whose turn comes after it is never handed over, so it is never
 // done either. The loop then returns once the records already with the
 // handler are done.
+//
+// A send that fails delivery ends the loop at once, during a stop too. No
+// record done after the send was issued is resolved, so the restart replays
+// each of them and its handler sends again.
 pub async fn run(
     records: impl Stream<Item = Result<OwnedMessage>>, shared: Arc<Shared>,
     registry: Option<Registry>, topic_prefix: String, handler: Arc<dyn Handler>,
 ) -> Result<()> {
     let limit = IN_FLIGHT.min(handler.max_in_flight().get());
     let mut stopped = handler.stopped();
+    let mut failed = pin!(shared.failed());
     let delivery = Arc::new(Delivery {
         shared,
         registry,
@@ -227,12 +275,17 @@ pub async fn run(
     loop {
         // a place and a slot before the pull, so nothing is pulled that
         // cannot wait or run
-        let place = take(&delivery.backlog).await;
-        let slot = take(&delivery.slots).await;
+        let admitted = async { (take(&delivery.backlog).await, take(&delivery.slots).await) };
+        let (place, slot) = tokio::select! {
+            biased;
+            failure = &mut failed => return Err(failure),
+            admitted = admitted => admitted,
+        };
         // a finished record is reaped before the next pull, so a failure
         // ends the loop without one more record going out
         let record = tokio::select! {
             biased;
+            failure = &mut failed => return Err(failure),
             () = &mut stopped => break,
             Some(finished) = tasks.join_next() => {
                 finished.context("delivery task panicked")??;
@@ -245,10 +298,17 @@ pub async fn run(
         };
         tasks.spawn(Arc::clone(&delivery).admit(record, slot, place));
     }
-    while let Some(finished) = tasks.join_next().await {
-        finished.context("delivery task panicked")??;
+    loop {
+        let finished = tokio::select! {
+            biased;
+            failure = &mut failed => return Err(failure),
+            finished = tasks.join_next() => finished,
+        };
+        match finished {
+            Some(finished) => finished.context("delivery task panicked")??,
+            None => return Ok(()),
+        }
     }
-    Ok(())
 }
 
 async fn take(semaphore: &Arc<Semaphore>) -> OwnedSemaphorePermit {

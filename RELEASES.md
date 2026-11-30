@@ -85,6 +85,12 @@ Pairs with omnia 0.39.x.
     removed;
   - a `partition` metadata entry no longer chooses the partition, and
     travels as a header like any other entry.
+- `omnia-kafka` ends the consumer without committing the source record when
+  a message queued during handling fails delivery, where it committed the
+  record and the message was lost. The restart delivers the record again,
+  so its handler sends the message again. A message sent outside a handler
+  while the consumer runs ends it the same way
+  ([#233](https://github.com/augentic/omnia-backends/issues/233)).
 - `omnia-nats` refuses a `NATS_ADDR` that carries a user name or password,
   which async-nats never sent. Sign in with `NATS_JWT` and `NATS_SEED`
   ([#216](https://github.com/augentic/omnia-backends/issues/216)).

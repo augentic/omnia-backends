@@ -14,7 +14,7 @@ Git backend for the `omnia:vcs` interface ([`omnia-wasi-vcs`](https://github.com
 | `store` | `descends` | `merge-base --is-ancestor <ancestor> <descendant>`, both resolved first and either unknown `not-found`; read by exit status, 0 true and 1 false |
 | `store` | `head` | `rev-parse --verify HEAD^{commit}`; an unborn branch is `not-found` |
 | `store` | `commit` | `status --porcelain`, then `add -A` and `commit -m`; nothing pending answers no commit |
-| `store` | `merge` | `merge --no-ff --no-commit`, the policy applied from the three commits, then `commit -m`, so the commit carries the message as given, never the `# Conflicts:` hint git wrote to `MERGE_MSG`; a conflict no rule resolves is read back and the merge aborted |
+| `store` | `merge` | `status --porcelain`, refusing pending changes as `pending`, then `merge --no-ff --no-commit`, the policy applied from the three commits, then `commit -m`, so the commit carries the message as given, never the `# Conflicts:` hint git wrote to `MERGE_MSG`; a conflict no rule resolves is read back and the merge aborted |
 | `store` | `log` | `log --first-parent -z --format=%H%x1f%B <base>..<revision>`, both resolved first; newest first, the base left out, a merge one entry |
 | `workspace` | `init` | `init` in the place; a repository already there is `exists` |
 | `workspace` | `add` | `worktree add --no-checkout --detach -- <at> <revision>` in the repository, `<at>` the destination's absolute path; then `rev-parse --absolute-git-dir` in the copy, the gitdir every later operation at the copy runs under as `--git-dir`; then `reset --hard` in the copy, which checks it out. A copy whose checkout fails is removed |

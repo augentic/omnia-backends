@@ -82,6 +82,15 @@ impl VcsClient for Client {
         async move {
             validate_arg(&revision)?;
             let repo = Repo::open(&client, &at, true).await?;
+
+            // only a working copy with nothing pending takes a merge, so its
+            // unwind drops nothing the merge did not write
+            let pending = repo.status().await?;
+            if !pending.is_empty() {
+                let paths = pending.into_iter().map(|change| change.path).collect();
+                return Err(Error::Pending(paths).into());
+            }
+
             let head = repo.rev_parse(&revision).await?;
             if !repo.begin_merge(&head, &revision).await? {
                 return Ok(Merged {
@@ -909,8 +918,8 @@ impl<'a> Repo<'a> {
 
     // Best-effort unwind of a merge git left in progress. A merge killed
     // before it recorded `MERGE_HEAD` leaves `merge --abort` nothing to
-    // abort. It began on a working copy with nothing pending, as the host
-    // only merges into one, so dropping every change undoes what it wrote.
+    // abort. `merge` only begins on a working copy it found with nothing
+    // pending, so dropping every change undoes what the merge wrote.
     async fn abort(&self) {
         if self.unwind(&["merge", "--abort"]).await {
             return;

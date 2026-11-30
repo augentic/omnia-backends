@@ -1,11 +1,11 @@
 //! A call past the backend's limits, from a guest. A merge whose rule keeps
-//! a side larger than the cap, and a history whose message passes it, are
-//! `invalid` naming `GIT_MAX_OUTPUT_BYTES`. A clone from a remote that
-//! accepts the connection and never answers is `unavailable` naming
-//! `GIT_TIMEOUT_SECS`. The operator arguments are the stalled remote's
-//! `ssh://` URL and the commit the history is read from; the host laid both
-//! repositories, and asserts the merge left nothing behind and the stalled
-//! remote's process is gone.
+//! a side larger than the cap, a merge whose conflicts git reports past it,
+//! and a history whose message passes it, are `invalid` naming
+//! `GIT_MAX_OUTPUT_BYTES`. A clone from a remote that accepts the connection
+//! and never answers is `unavailable` naming `GIT_TIMEOUT_SECS`. The operator
+//! arguments are the stalled remote's `ssh://` URL and the commit the
+//! history is read from; the host laid the repositories, and asserts neither
+//! merge left anything behind and the stalled remote's process is gone.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -28,6 +28,9 @@ async fn scenario() {
     };
     let refused = merged.merge("theirs".to_owned(), "merge".to_owned(), vec![kept]).await;
     fails_with(refused.expect_err("a kept side past the cap"), "invalid", "GIT_MAX_OUTPUT_BYTES");
+    let conflicted = vcs::open("./conflicted").await.expect("open the conflicted repository");
+    let refused = conflicted.merge("theirs".to_owned(), "merge".to_owned(), Vec::new()).await;
+    fails_with(refused.expect_err("conflicts past the cap"), "invalid", "GIT_MAX_OUTPUT_BYTES");
     let logged = vcs::open("./logged").await.expect("open the logged repository");
     let refused = logged.log_all("main", Some(base)).await;
     fails_with(refused.expect_err("a message past the cap"), "invalid", "GIT_MAX_OUTPUT_BYTES");

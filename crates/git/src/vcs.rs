@@ -847,11 +847,19 @@ impl<'a> Repo<'a> {
     // backend's to settle by policy rather than git's attributes. False
     // where there was nothing to merge: an ancestor, which git reports clean
     // without starting one. A merge that never started is the refusal git
-    // gave, naming `revision`.
+    // gave, naming `revision`. One cut off by the call's limits is unwound
+    // before its error returns.
     async fn begin_merge(&self, head: &str, revision: &str) -> Result<bool> {
         let args = ["merge", "--no-ff", "--no-commit", "--", head];
-        let output = self.exec(args, &[]).await?;
-        if self.merging().await? {
+        let begun = async { anyhow::Ok((self.exec(args, &[]).await?, self.merging().await?)) };
+        let (output, merging) = match begun.await {
+            Ok(begun) => begun,
+            Err(error) => {
+                self.abort().await;
+                return Err(error);
+            }
+        };
+        if merging {
             return Ok(true);
         }
         if output.status.success() {
@@ -899,13 +907,25 @@ impl<'a> Repo<'a> {
         Ok(self.exec(args, &[]).await?.status.success())
     }
 
-    // Best-effort unwind of a merge git left in progress; a repository with
-    // none to abort is already on its head.
+    // Best-effort unwind of a merge git left in progress. A merge killed
+    // before it recorded `MERGE_HEAD` leaves `merge --abort` nothing to
+    // abort. It began on a working copy with nothing pending, as the host
+    // only merges into one, so dropping every change undoes what it wrote.
     async fn abort(&self) {
-        let Ok(command) = self.command(None, ["merge", "--abort"], &self.frozen_env(&[])) else {
+        if self.unwind(&["merge", "--abort"]).await {
             return;
+        }
+        if self.unwind(&["reset", "--hard", "--quiet"]).await {
+            self.unwind(&["clean", "-d", "--force", "--quiet"]).await;
+        }
+    }
+
+    async fn unwind(&self, args: &[&str]) -> bool {
+        let Ok(command) = self.command(None, args, &self.frozen_env(&[])) else {
+            return false;
         };
-        let _ = self.client.exec_unwinding(command).await;
+        let unwound = self.client.exec_unwinding(command).await;
+        unwound.is_ok_and(|output| output.status.success())
     }
 
     // Detach HEAD when the repository is on the branch `name`, so `branch -f`

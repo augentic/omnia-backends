@@ -98,6 +98,16 @@ Pairs with omnia 0.39.x.
   so its handler sends the message again. A message sent outside a handler
   while the consumer runs ends it the same way
   ([#233](https://github.com/augentic/omnia-backends/issues/233)).
+- `omnia-mongodb` stores each blob as one document whose `_id` is the
+  object's name, and reads no blob document an earlier release stored
+  ([#221](https://github.com/augentic/omnia-backends/issues/221)):
+  - such an object reads as absent, and listing its container fails;
+  - empty or re-create each container an earlier release wrote to before
+    upgrading.
+- `omnia-mongodb` refuses a blob write over 16 MiB minus 64 KiB
+  (16,711,680 bytes) as `invalid` before storing anything, where MongoDB
+  refused one over its 16 MiB document limit as `other`
+  ([#221](https://github.com/augentic/omnia-backends/issues/221)).
 - `omnia-nats` refuses a `NATS_ADDR` that carries a user name or password,
   which async-nats never sent. Sign in with `NATS_JWT` and `NATS_SEED`
   ([#216](https://github.com/augentic/omnia-backends/issues/216)).
@@ -122,6 +132,21 @@ Pairs with omnia 0.39.x.
   and route netlink. A Multipath TCP, SCTP, vsock or any other socket fails
   with `EPERM`, as does a send with `MSG_FASTOPEN`, which is TCP fast open
   ([#212](https://github.com/augentic/omnia-backends/issues/212)).
+
+### Added
+
+- Each blob backend checks the preconditions on a write or delete that its
+  store can check in one step, and refuses the rest as `unsupported`
+  ([#221](https://github.com/augentic/omnia-backends/issues/221)):
+  - `omnia-azure-blob` has the service check both, with `If-None-Match: *`
+    and `If-Match`;
+  - `omnia-filesystem` checks both under a per-object lock within one host
+    process, and keeps each object's SHA-256 digest at the same path under
+    `blobstore-etag/`;
+  - `omnia-mongodb` checks both on the object's document, which keeps the
+    digest in its `etag` field, and states its write limit through
+    `BlobStoreClient::limits`;
+  - `omnia-nats` refuses both.
 
 ### Deprecated
 
@@ -154,6 +179,17 @@ Pairs with omnia 0.39.x.
 - `omnia-azure-blob` checks a container exists when it is opened, so opening
   a missing one fails as `not-found`, at one request per open
   ([#202](https://github.com/augentic/omnia-backends/issues/202)).
+- Each blob backend reports an etag that changes whenever an object's bytes
+  change, and the time the object was last written. The host made an etag
+  up from the size and a time, so two same-size writes in one second shared
+  one ([#221](https://github.com/augentic/omnia-backends/issues/221)).
+- `omnia-mongodb` keeps one document per object name. Two concurrent first
+  writes of a name could each insert one, so the name was listed twice and
+  outlived one delete
+  ([#221](https://github.com/augentic/omnia-backends/issues/221)).
+- `omnia-mongodb` fails a listing on a document it cannot read or an error
+  from the server, where it skipped them and returned the rest as complete
+  ([#221](https://github.com/augentic/omnia-backends/issues/221)).
 - `omnia-azure-vault` sets a deleted secret's name again at once, by
   recovering the deleted secret and setting the new value over it, where
   Key Vault refused the name for up to 90 days. Its identity needs the

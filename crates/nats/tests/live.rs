@@ -3,8 +3,8 @@
 //! host boundaries.
 //!
 //! Beside the `omnia_test::contract::state` and `omnia_test::contract::blob`
-//! rows from a real guest, the key-value tests cover what no guest row
-//! reaches:
+//! rows and the refused conditional writes from a real guest, the key-value
+//! tests cover what no guest row reaches:
 //!
 //! - the atomics, and their revision retry loop under contention;
 //! - a bucket made without per-message TTL taking one when opened.
@@ -203,6 +203,28 @@ async fn blobstore_blob_store() -> Result<()> {
     let host = format!("{scope}-host");
     assert_eq!(backends.object(&host, "raw").await, Some(b"raw".to_vec()));
     client.delete_container(host).await
+}
+
+// The object store's client library has no conditional write, so the guest
+// expects both preconditions refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: creates object stores on a local NATS server (NATS_ADDR); run with --run-ignored"]
+async fn blobstore_conditional() -> Result<()> {
+    let client = <Client as Connect>::connect().await?;
+    let scope = format!("omnia-live-{}", std::process::id());
+    let backends = Backends::defaults().await.blobstore(client.clone());
+
+    let status = Deployment::new()
+        .guest("guest", test_programs::BLOBSTORE_CONDITIONAL)
+        .args([scope.as_str(), "absent", "matches"])
+        .run_host::<WasiBlobStore, _>(backends.clone())
+        .await?;
+    assert_eq!(status, ExitStatus::SUCCESS, "guest failed");
+
+    // the last write that took effect is the one stored
+    let conditional = format!("{scope}-conditional");
+    assert_eq!(backends.object(&conditional, "doc").await, Some(b"third".to_vec()));
+    client.delete_container(conditional).await
 }
 
 // A collision-resistant suffix so parallel runs never share a live key.

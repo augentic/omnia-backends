@@ -1,6 +1,6 @@
 //! Live `omnia:blobstore` for the Azure Blob Storage backend: the
-//! `omnia_test::contract::blob` rows from a real guest, and the package store
-//! no guest row reaches.
+//! `omnia_test::contract::blob` rows and the conditional writes from a real
+//! guest, and the package store no guest row reaches.
 //!
 //! `#[ignore]`d so it never touches the network in CI. Run against a real
 //! storage account (`AZURE_BLOB_ENDPOINT` plus credentials, or Azurite):
@@ -38,6 +38,26 @@ async fn blobstore_blob_store() -> Result<()> {
     let host = format!("{scope}-host");
     assert_eq!(backends.object(&host, "raw").await, Some(b"raw".to_vec()));
     client.delete_container(host).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs an Azure Blob endpoint (AZURE_BLOB_ENDPOINT); run with --run-ignored"]
+async fn blobstore_conditional() -> Result<()> {
+    let client = <Client as Connect>::connect().await?;
+    let scope = format!("omnia-live-{}", std::process::id());
+    let backends = Backends::defaults().await.blobstore(client.clone());
+
+    let status = Deployment::new()
+        .guest("guest", test_programs::BLOBSTORE_CONDITIONAL)
+        .args([scope.as_str()])
+        .run_host::<WasiBlobStore, _>(backends.clone())
+        .await?;
+    assert_eq!(status, ExitStatus::SUCCESS, "guest failed");
+
+    // the last write that took effect is the one stored
+    let conditional = format!("{scope}-conditional");
+    assert_eq!(backends.object(&conditional, "doc").await, Some(b"third".to_vec()));
+    client.delete_container(conditional).await
 }
 
 // Package-store round-trip over the dedicated `omnia-plugins` container: a

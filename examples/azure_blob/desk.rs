@@ -54,15 +54,17 @@ pub async fn main() {
     // --- write blobs ---
     tracing::info!("writing greeting.txt");
     container
-        .write_data("greeting.txt".to_string(), b"hello world".to_vec().into())
+        .write_data("greeting.txt".to_string(), b"hello world".to_vec().into(), None)
         .await
-        .expect("Failed to write greeting.txt");
+        .expect("Failed to write greeting.txt")
+        .expect("An unconditional write conflicted");
 
     tracing::info!("writing data.json");
     container
-        .write_data("data.json".to_string(), br#"{"name":"Alice","age":30}"#.to_vec().into())
+        .write_data("data.json".to_string(), br#"{"name":"Alice","age":30}"#.to_vec().into(), None)
         .await
-        .expect("Failed to write data.json");
+        .expect("Failed to write data.json")
+        .expect("An unconditional write conflicted");
 
     // --- get_data ---
     let data = container
@@ -93,10 +95,11 @@ pub async fn main() {
         .expect("Failed to get object info")
         .expect("greeting.txt should exist");
     tracing::info!(
-        "greeting.txt info: name={}, size={}, created_at={}",
+        "greeting.txt info: name={}, size={}, modified_at={}, etag={}",
         info.name,
         info.size,
-        info.created_at
+        info.modified_at,
+        info.etag.as_str()
     );
 
     // --- chunked stream read ---
@@ -110,9 +113,10 @@ pub async fn main() {
 
     let test_data: Vec<u8> = Vec::from_fn(CHUNK_TEST_SIZE, |i| (i % 256) as u8);
     container
-        .write_data(CHUNK_TEST_BLOB.to_string(), test_data.clone().into())
+        .write_data(CHUNK_TEST_BLOB.to_string(), test_data.clone().into(), None)
         .await
-        .expect("Failed to write chunk-test blob");
+        .expect("Failed to write chunk-test blob")
+        .expect("An unconditional write conflicted");
 
     let read_back = container
         .get_data(CHUNK_TEST_BLOB.to_string(), 0..u64::MAX)
@@ -138,9 +142,10 @@ pub async fn main() {
     // --- delete_object ---
     tracing::info!("deleting greeting.txt");
     container
-        .delete_object("greeting.txt".to_string())
+        .delete_object("greeting.txt".to_string(), None)
         .await
-        .expect("Failed to delete greeting.txt");
+        .expect("Failed to delete greeting.txt")
+        .expect("An unconditional delete conflicted");
 
     let has = container
         .has_object("greeting.txt".to_string())
@@ -155,7 +160,11 @@ pub async fn main() {
         .expect("Failed to list objects for cleanup");
     for blob in remaining.objects {
         tracing::info!("cleaning up {}", blob.name);
-        container.delete_object(blob.name).await.expect("Failed to delete blob");
+        container
+            .delete_object(blob.name, None)
+            .await
+            .expect("Failed to delete blob")
+            .expect("An unconditional delete conflicted");
     }
 
     tracing::info!("deleting container: {CONTAINER}");

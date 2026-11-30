@@ -37,6 +37,11 @@ path = "programs/blobstore/blob_store.rs"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "blobstore_conditional"
+path = "programs/blobstore/conditional.rs"
+crate-type = ["cdylib"]
+
+[[example]]
 name = "docstore_document_db"
 path = "programs/docstore/document_db.rs"
 crate-type = ["cdylib"]

@@ -1,83 +1,204 @@
 //! `wasi-blobstore` backed by a local directory tree.
 //!
-//! A container is a directory only `create_container` makes; writes replace files atomically.
+//! A container is a directory only `create_container` makes. Writes replace
+//! files atomically and are serialized per object across the containers one
+//! client opens. An object's etag is a SHA-256 digest of its bytes, recorded
+//! at the same path in a parallel `blobstore-etag` tree beside the file's size
+//! and modification time, and digested again once the file no longer matches
+//! them.
 
-use std::io::Write as _;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, Read as _, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context as _, Result, bail};
 use bytes::Bytes;
 use omnia::FutureResult;
 use omnia_wasi_blobstore::{
-    BlobStoreClient, Container, ContainerMetadata, ObjectMetadata, Page, missing_container,
+    BlobStoreClient, Container, ContainerMetadata, Etag, ObjectMetadata, Page, Precondition,
+    missing_container,
 };
 
 use crate::{Client, blocking, collect, segment_ok};
 
+pub type ObjectLocks = Arc<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>>;
+
+impl Client {
+    fn container(&self, name: String) -> FsContainer {
+        FsContainer {
+            dir: self.root.join("blobstore").join(&name),
+            etags: self.root.join("blobstore-etag").join(&name),
+            locks: Arc::clone(&self.objects),
+            name,
+        }
+    }
+}
+
 impl BlobStoreClient for Client {
     fn create_container(&self, name: String) -> FutureResult<Arc<dyn Container>> {
         tracing::trace!("creating container: {name}");
-        let root = self.root.join("blobstore");
+        let client = self.clone();
 
         blocking(move || {
-            let dir = container_dir(&root, &name)?;
-            std::fs::create_dir_all(&dir)
-                .with_context(|| format!("creating container `{name}`"))?;
-            Ok(Arc::new(FsContainer { name, dir }) as Arc<dyn Container>)
+            let container = client.container(container_name(name)?);
+            std::fs::create_dir_all(&container.dir)
+                .with_context(|| format!("creating container `{}`", container.name))?;
+            Ok(Arc::new(container) as Arc<dyn Container>)
         })
     }
 
     fn get_container(&self, name: String) -> FutureResult<Arc<dyn Container>> {
         tracing::trace!("getting container: {name}");
-        let root = self.root.join("blobstore");
+        let client = self.clone();
 
         blocking(move || {
-            let dir = container_dir(&root, &name)?;
-            if !dir.is_dir() {
-                bail!(missing_container(&name));
+            let container = client.container(container_name(name)?);
+            if !container.dir.is_dir() {
+                bail!(missing_container(&container.name));
             }
-            Ok(Arc::new(FsContainer { name, dir }) as Arc<dyn Container>)
+            Ok(Arc::new(container) as Arc<dyn Container>)
         })
     }
 
     fn delete_container(&self, name: String) -> FutureResult<()> {
         tracing::trace!("deleting container: {name}");
-        let root = self.root.join("blobstore");
+        let client = self.clone();
 
         blocking(move || {
-            let dir = container_dir(&root, &name)?;
-            match std::fs::remove_dir_all(&dir) {
-                Ok(()) => Ok(()),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(err) => Err(err).with_context(|| format!("deleting container `{name}`")),
+            let container = client.container(container_name(name)?);
+            for dir in [&container.dir, &container.etags] {
+                match std::fs::remove_dir_all(dir) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(err)
+                            .with_context(|| format!("deleting container `{}`", container.name));
+                    }
+                }
             }
+            Ok(())
         })
     }
 
     fn container_exists(&self, name: String) -> FutureResult<bool> {
         tracing::trace!("checking existence of container: {name}");
-        let root = self.root.join("blobstore");
+        let client = self.clone();
 
-        blocking(move || Ok(container_dir(&root, &name)?.is_dir()))
+        blocking(move || Ok(client.container(container_name(name)?).dir.is_dir()))
     }
 }
 
-#[derive(Debug)]
+fn container_name(name: String) -> Result<String> {
+    if segment_ok(&name) {
+        Ok(name)
+    } else {
+        bail!("container name `{name}` must be a plain directory name");
+    }
+}
+
+#[derive(Clone, Debug)]
 struct FsContainer {
     name: String,
     dir: PathBuf,
+    etags: PathBuf,
+    locks: ObjectLocks,
+}
+
+impl FsContainer {
+    fn object_lock(&self, path: &Path) -> Arc<Mutex<()>> {
+        let mut locks = self.locks.lock().expect("object lock registry poisoned");
+        if let Some(existing) = locks.get(path).and_then(Weak::upgrade) {
+            return existing;
+        }
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(path.to_path_buf(), Arc::downgrade(&lock));
+        lock
+    }
+
+    // A name that is not a file, such as one deleted since it was listed, is
+    // absent. A record that no longer matches the file is replaced without
+    // the object's lock: a stale record only costs a later digest.
+    fn stat(&self, name: String) -> Result<Option<ObjectMetadata>> {
+        let path = object_path(&self.dir, &name)?;
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound || path.is_dir() => return Ok(None),
+            Err(err) => return Err(err).with_context(|| format!("reading object `{name}`")),
+        };
+        let meta = file.metadata().with_context(|| format!("reading object `{name}`"))?;
+        if !meta.is_file() {
+            return Ok(None);
+        }
+
+        let stamp = Stamp::of(&meta);
+        let recorded = stamp.and_then(|stamp| self.recorded(&name, stamp));
+        let etag = if let Some(etag) = recorded {
+            etag
+        } else {
+            let mut data = Vec::new();
+            file.read_to_end(&mut data).with_context(|| format!("reading object `{name}`"))?;
+            let etag = Etag::of(&data);
+            if let Some(stamp) = stamp {
+                self.record(&name, stamp, &etag)?;
+            }
+            etag
+        };
+
+        let modified_at = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |elapsed| elapsed.as_secs());
+        Ok(Some(ObjectMetadata::new(name, meta.len(), modified_at, etag)))
+    }
+
+    // An unreadable or mismatched record reads as none, so the object is
+    // digested again.
+    fn recorded(&self, name: &str, stamp: Stamp) -> Option<Etag> {
+        let text = std::fs::read_to_string(object_path(&self.etags, name).ok()?).ok()?;
+        let mut fields = text.split_whitespace();
+        let size = fields.next()?.parse().ok()?;
+        let modified = fields.next()?.parse().ok()?;
+        let etag = fields.next()?;
+        (Stamp { size, modified } == stamp && fields.next().is_none())
+            .then(|| Etag::from(etag.to_owned()))
+    }
+
+    fn record(&self, name: &str, stamp: Stamp, etag: &Etag) -> Result<()> {
+        let path = object_path(&self.etags, name)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating parents for the etag of `{name}`"))?;
+        }
+        let record = format!("{} {} {}\n", stamp.size, stamp.modified, etag.as_str());
+        let mut temp = tempfile::NamedTempFile::new_in(&self.etags)
+            .with_context(|| format!("creating temp file for the etag of `{name}`"))?;
+        temp.write_all(record.as_bytes())
+            .with_context(|| format!("writing the etag of `{name}`"))?;
+        temp.as_file().sync_all().with_context(|| format!("syncing the etag of `{name}`"))?;
+        temp.persist(&path)
+            .map_err(|err| err.error)
+            .with_context(|| format!("persisting the etag of `{name}`"))?;
+        Ok(())
+    }
 }
 
 impl Container for FsContainer {
     fn info(&self) -> Result<ContainerMetadata> {
         let meta = std::fs::metadata(&self.dir)
             .with_context(|| format!("reading container `{}`", self.name))?;
-        Ok(ContainerMetadata {
-            created_at: created_secs(&meta),
-        })
+        let created_at = meta
+            .created()
+            .or_else(|_err| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |elapsed| elapsed.as_secs());
+        Ok(ContainerMetadata { created_at })
     }
 
     fn get_data(&self, name: String, range: Range<u64>) -> FutureResult<Option<Bytes>> {
@@ -88,7 +209,7 @@ impl Container for FsContainer {
             let path = object_path(&dir, &name)?;
             let data = match std::fs::read(&path) {
                 Ok(data) => Bytes::from(data),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(err) => return Err(err).with_context(|| format!("reading object `{name}`")),
             };
 
@@ -99,59 +220,96 @@ impl Container for FsContainer {
         })
     }
 
-    fn write_data(&self, name: String, data: Bytes) -> FutureResult<()> {
+    fn write_data(
+        &self, name: String, data: Bytes, when: Option<Precondition>,
+    ) -> FutureResult<Result<Etag, Option<Etag>>> {
         tracing::trace!("writing object: {name} to container: {}", self.name);
-        let container = self.name.clone();
-        let dir = self.dir.clone();
+        let container = self.clone();
 
         blocking(move || {
-            if !dir.is_dir() {
-                bail!(missing_container(&container));
+            if !container.dir.is_dir() {
+                bail!(missing_container(&container.name));
             }
-            let path = object_path(&dir, &name)?;
+            let path = object_path(&container.dir, &name)?;
+            let lock = container.object_lock(&path);
+            let _guard = lock.lock().expect("object lock poisoned");
+
+            if let Some(when) = when {
+                let current = container.stat(name.clone())?.map(|object| object.etag);
+                if !when.holds(current.as_ref()) {
+                    return Ok(Err(current));
+                }
+            }
+
+            // record the etag before the rename publishes the bytes, so a
+            // crash between the two leaves a record the old file fails
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("creating parents for object `{name}`"))?;
             }
-            let mut temp = tempfile::NamedTempFile::new_in(&dir)
+            let mut temp = tempfile::NamedTempFile::new_in(&container.dir)
                 .with_context(|| format!("creating temp file for object `{name}`"))?;
             temp.write_all(&data).with_context(|| format!("writing object `{name}`"))?;
             temp.as_file().sync_all().with_context(|| format!("syncing object `{name}`"))?;
+            let etag = Etag::of(&data);
+            let meta =
+                temp.as_file().metadata().with_context(|| format!("reading object `{name}`"))?;
+            if let Some(stamp) = Stamp::of(&meta) {
+                container.record(&name, stamp, &etag)?;
+            }
+
             temp.persist(&path).with_context(|| format!("persisting object `{name}`"))?;
-            Ok(())
+            Ok(Ok(etag))
         })
     }
 
     fn list_objects(&self, prefix: String, after: Option<String>) -> FutureResult<Page> {
         tracing::trace!("listing objects in container: {}", self.name);
-        let dir = self.dir.clone();
+        let container = self.clone();
 
         blocking(move || {
-            let mut names = collect(&dir, "")?;
+            let mut names = collect(&container.dir, "")?;
             names.retain(|name| {
                 name.starts_with(&prefix) && after.as_ref().is_none_or(|after| name > after)
             });
             names.sort_unstable();
             let objects = names
                 .into_iter()
-                .map(|name| stat(&dir, name))
+                .map(|name| container.stat(name))
                 .filter_map(Result::transpose)
                 .collect::<Result<_>>()?;
             Ok(Page { objects, next: None })
         })
     }
 
-    fn delete_object(&self, name: String) -> FutureResult<()> {
+    fn delete_object(
+        &self, name: String, when: Option<Etag>,
+    ) -> FutureResult<Result<(), Option<Etag>>> {
         tracing::trace!("deleting object: {name} from container: {}", self.name);
-        let dir = self.dir.clone();
+        let container = self.clone();
 
         blocking(move || {
-            let path = object_path(&dir, &name)?;
-            match std::fs::remove_file(&path) {
-                Ok(()) => Ok(()),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(err) => Err(err).with_context(|| format!("deleting object `{name}`")),
+            let path = object_path(&container.dir, &name)?;
+            let lock = container.object_lock(&path);
+            let _guard = lock.lock().expect("object lock poisoned");
+
+            if let Some(when) = when {
+                let current = container.stat(name.clone())?.map(|object| object.etag);
+                if current.as_ref() != Some(&when) {
+                    return Ok(Err(current));
+                }
             }
+
+            for path in [path, object_path(&container.etags, &name)?] {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(err).with_context(|| format!("deleting object `{name}`"));
+                    }
+                }
+            }
+            Ok(Ok(()))
         })
     }
 
@@ -164,17 +322,28 @@ impl Container for FsContainer {
 
     fn object_info(&self, name: String) -> FutureResult<Option<ObjectMetadata>> {
         tracing::trace!("getting info for object: {name} in container: {}", self.name);
-        let dir = self.dir.clone();
+        let container = self.clone();
 
-        blocking(move || stat(&dir, name))
+        blocking(move || container.stat(name))
     }
 }
 
-fn container_dir(root: &Path, name: &str) -> Result<PathBuf> {
-    if segment_ok(name) {
-        Ok(root.join(name))
-    } else {
-        bail!("container name `{name}` must be a plain directory name");
+// The size and modification time, in nanoseconds, a record was taken at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modified: u128,
+}
+
+impl Stamp {
+    // A filesystem that keeps no modification time gets no record, so each
+    // stat digests the object.
+    fn of(meta: &std::fs::Metadata) -> Option<Self> {
+        let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+        Some(Self {
+            size: meta.len(),
+            modified,
+        })
     }
 }
 
@@ -184,28 +353,4 @@ fn object_path(dir: &Path, name: &str) -> Result<PathBuf> {
     } else {
         bail!("object name `{name}` must be a container-relative path");
     }
-}
-
-// a name that is not a file, such as one deleted since it was listed, is absent
-fn stat(dir: &Path, name: String) -> Result<Option<ObjectMetadata>> {
-    let path = object_path(dir, &name)?;
-    let meta = match std::fs::metadata(&path) {
-        Ok(meta) if meta.is_file() => meta,
-        Ok(_) => return Ok(None),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err).with_context(|| format!("reading object `{name}`")),
-    };
-    Ok(Some(ObjectMetadata {
-        name,
-        created_at: created_secs(&meta),
-        size: meta.len(),
-    }))
-}
-
-fn created_secs(meta: &std::fs::Metadata) -> u64 {
-    meta.created()
-        .or_else(|_err| meta.modified())
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |elapsed| elapsed.as_secs())
 }

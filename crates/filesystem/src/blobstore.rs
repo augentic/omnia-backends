@@ -175,7 +175,7 @@ impl FsContainer {
     fn record(&self, name: &str, stamp: Stamp, etag: &Etag) -> Result<()> {
         let path = object_path(&self.etags, name)?;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
+            self.record_parents(parent)
                 .with_context(|| format!("creating parents for the etag of `{name}`"))?;
         }
         let record = format!("{} {} {}\n", stamp.size, stamp.modified, etag.as_str());
@@ -188,6 +188,23 @@ impl FsContainer {
             .map_err(|err| err.error)
             .with_context(|| format!("persisting the etag of `{name}`"))?;
         Ok(())
+    }
+
+    // The object tree holds a directory wherever a record needs one, so a
+    // file in the way is a record that outlived its object, as a crash or a
+    // stat racing a delete leaves one.
+    fn record_parents(&self, parent: &Path) -> io::Result<()> {
+        if std::fs::create_dir_all(parent).is_ok() {
+            return Ok(());
+        }
+        let mut ancestor = self.etags.clone();
+        for segment in parent.strip_prefix(&self.etags).unwrap_or(parent) {
+            ancestor.push(segment);
+            if ancestor.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+                std::fs::remove_file(&ancestor)?;
+            }
+        }
+        std::fs::create_dir_all(parent)
     }
 }
 

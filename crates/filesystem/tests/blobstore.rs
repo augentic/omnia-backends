@@ -171,6 +171,21 @@ async fn external_write() {
     assert_eq!(stale.expect("write"), Err(Some(after)), "the recorded etag still held");
 }
 
+// A record outliving its object, as a crash or a read racing a delete leaves
+// one, stands where a nested name needs a directory.
+#[tokio::test]
+async fn orphan_record() {
+    let root = TempDir::new().expect("tempdir");
+    let container = snapshots(&client(&root)).await;
+    write(&container, "seed", b"seed").await;
+    let records = root.path().join("blobstore-etag").join("snapshots");
+    std::fs::write(records.join("doc"), b"0 0 sha256:gone\n").expect("leave an orphan record");
+
+    assert_eq!(etag(&container, "doc").await, None);
+    assert_eq!(write(&container, "doc/child", b"child").await, Etag::of(b"child"));
+    assert_eq!(etag(&container, "doc/child").await, Some(Etag::of(b"child")));
+}
+
 // A file where the etag records belong stands in for a read-only mount that
 // root could still write to.
 #[tokio::test]

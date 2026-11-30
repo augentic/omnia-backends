@@ -1,6 +1,7 @@
 //! One `git` process: spawned in the place the runtime opened, with the
-//! operator's repository selection scrubbed from its environment, its
-//! output captured whole.
+//! operator's repository selection scrubbed from its environment, held to
+//! what is left of its call's time, and its output captured up to
+//! `GIT_MAX_OUTPUT_BYTES` a stream.
 //!
 //! The child enters the place's open directory handle before it executes,
 //! so git works where the runtime resolved the guest's location and never
@@ -8,9 +9,10 @@
 //! client laid is addressed through the gitdir `add` recorded, never
 //! through the `.git` file at its root, which a guest lent the copy can
 //! rewrite. The process leads a session of its own, with no controlling
-//! terminal, and is killed when its future is dropped, so a helper git
-//! forks — a credential helper, `ssh`, a merge driver — opens no terminal
-//! and never outlives the operation that started it.
+//! terminal, and its group is killed once it exits, past its bound, or when
+//! its future is dropped, so a helper git forks — a credential helper,
+//! `ssh`, a merge driver — opens no terminal and never outlives the step
+//! that started it.
 
 mod address;
 mod frozen;
@@ -23,10 +25,11 @@ use std::io;
 use std::os::fd::{AsRawFd as _, OwnedFd, RawFd};
 use std::path::{self, Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
 
-use anyhow::{Context as _, Result};
-use omnia_wasi_vcs::Place;
-use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessSession};
+use anyhow::Result;
+use omnia_sandbox::{Overflow, TimedOut};
+use omnia_wasi_vcs::{Error, Place};
 use tokio::process::Command;
 
 pub use self::address::{Address, without_user_info};
@@ -58,6 +61,10 @@ const FIXED: [(&str, &str); 6] = [
     ("GIT_NO_LAZY_FETCH", "1"),
     ("LC_ALL", "C"),
 ];
+
+// An unwind runs on once its call's time may be spent, so it has at least
+// this long.
+const UNWIND: Duration = Duration::from_secs(30);
 
 // What one git process said: stdout as the bytes git wrote, since a blob
 // read for a merge must round-trip whole, and stderr read lossily, since it
@@ -99,12 +106,6 @@ impl<'a> Run<'a> {
     }
 }
 
-// A running git and what it is called, for the errors waiting on it.
-pub struct Spawned {
-    child: Box<dyn ChildWrapper>,
-    binary: String,
-}
-
 impl Client {
     // Run git in `at`, beside a scratch of its own, or for no place in the
     // backend's own directory.
@@ -140,11 +141,11 @@ impl Client {
         S: AsRef<OsStr>,
     {
         let command = self.command(run, args, env)?;
-        self.spawn(command)?.wait().await
+        self.exec(command).await
     }
 
     // The command `run` holds git to, its stdin closed and its output
-    // captured, for a caller that rewires a stream before it spawns.
+    // captured, for a caller that rewires a stream before `exec` runs it.
     pub(crate) fn command<I, S>(
         &self, run: Run<'_>, args: I, env: &[(&str, &OsStr)],
     ) -> Result<Command>
@@ -198,32 +199,40 @@ impl Client {
         Ok(command)
     }
 
-    // Spawn `command` leading a session of its own, killed when it is
-    // dropped. The command goes with the spawn, and with it every
-    // descriptor it held for the child.
-    pub(crate) fn spawn(&self, command: Command) -> Result<Spawned> {
-        let mut command = CommandWrap::from(command);
-        command.wrap(KillOnDrop);
-        command.wrap(ProcessSession);
-        let child = command.spawn().with_context(|| format!("issue spawning `{}`", self.binary))?;
-        Ok(Spawned {
-            child,
-            binary: self.binary.clone(),
-        })
+    // Run `command` to its exit within what is left of the call's time,
+    // and read what it said. The command goes with the run, and with it
+    // every descriptor it held for the child. Past the deadline it fails
+    // `Error::Access`, and past `GIT_MAX_OUTPUT_BYTES` `Error::Invalid`.
+    pub(crate) async fn exec(&self, command: Command) -> Result<Output> {
+        let bound = self.remaining();
+        if bound.is_zero() {
+            return Err(self.timed_out());
+        }
+        self.exec_within(command, bound).await
     }
-}
 
-impl Spawned {
-    // Wait for the process and read what it said.
-    pub async fn wait(self) -> Result<Output> {
-        let output = Box::into_pin(self.child.wait_with_output())
-            .await
-            .with_context(|| format!("issue waiting for `{}`", self.binary))?;
-        Ok(Output {
-            status: output.status,
-            stdout: output.stdout,
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+    // `exec` for an unwind after a failed step, held to the time left or
+    // `UNWIND`, whichever is longer.
+    pub(crate) async fn exec_unwinding(&self, command: Command) -> Result<Output> {
+        self.exec_within(command, self.remaining().max(UNWIND)).await
+    }
+
+    async fn exec_within(&self, command: Command, bound: Duration) -> Result<Output> {
+        match omnia_sandbox::run(command, bound, self.max_output).await {
+            Ok(output) => Ok(Output {
+                status: output.status,
+                stdout: output.stdout,
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            }),
+            Err(error) if error.is::<TimedOut>() => Err(self.timed_out()),
+            Err(error) if error.is::<Overflow>() => {
+                let cap = self.max_output;
+                let message =
+                    format!("git wrote more than GIT_MAX_OUTPUT_BYTES ({cap}) to a stream");
+                Err(Error::Invalid(message).into())
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 

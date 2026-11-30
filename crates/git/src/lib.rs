@@ -8,11 +8,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{self, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use omnia::{Connect, FromEnv};
 use omnia_sandbox::Sandbox;
-use omnia_wasi_vcs::Place;
+use omnia_wasi_vcs::{Error, Place};
+use tokio::time::Instant;
 use tracing::instrument;
 
 use crate::command::Host;
@@ -27,9 +29,34 @@ pub struct Client {
     // Working-copy path to the recorded gitdir `add`. Guests can rewrite `.git` files.
     worktrees: Arc<Mutex<BTreeMap<PathBuf, PathBuf>>>,
     host: Arc<Host>,
+    timeout: Duration,
+    max_output: u64,
+    // When the call this clone serves must end. None outside a call.
+    deadline: Option<Instant>,
 }
 
 impl Client {
+    // A clone for one call, every git process it runs held to a deadline
+    // `GIT_TIMEOUT_SECS` from now.
+    fn call(&self) -> Self {
+        Self {
+            deadline: Some(Instant::now() + self.timeout),
+            ..self.clone()
+        }
+    }
+
+    // What is left of the call's time, the whole timeout outside a call.
+    fn remaining(&self) -> Duration {
+        self.deadline
+            .map_or(self.timeout, |deadline| deadline.saturating_duration_since(Instant::now()))
+    }
+
+    // A call past its deadline, which the guest sees as `unavailable`.
+    fn timed_out(&self) -> anyhow::Error {
+        let secs = self.timeout.as_secs();
+        Error::Access(format!("the operation took longer than GIT_TIMEOUT_SECS ({secs}s)")).into()
+    }
+
     // Record the gitdir a working copy at `at` was laid with.
     fn register(&self, at: &Place, gitdir: PathBuf) {
         if let Some(worktree) = worktree_key(at) {
@@ -61,10 +88,15 @@ impl Connect for Client {
 
     #[instrument(name = "Git::connect")]
     async fn connect_with(options: Self::ConnectOptions) -> Result<Self> {
+        ensure!(options.timeout_secs > 0, "timeout_secs must be greater than 0");
+        ensure!(options.max_output_bytes > 0, "max_output_bytes must be greater than 0");
         let mut client = Self {
             binary: options.binary,
             worktrees: Arc::default(),
             host: Arc::new(Host::new(options.mirrors.as_deref())?),
+            timeout: Duration::from_secs(options.timeout_secs),
+            max_output: options.max_output_bytes,
+            deadline: None,
         };
 
         // check git version
@@ -152,4 +184,17 @@ pub struct ConnectOptions {
     /// A directory of the backend's own when unset, removed with it.
     #[env(from = "GIT_MIRRORS")]
     pub mirrors: Option<String>,
+
+    /// How long one call may take, in seconds, before it fails `unavailable`.
+    ///
+    /// Every git process a call runs, and its wait for a mirror, is held to
+    /// the time left. Must be greater than 0.
+    #[env(from = "GIT_TIMEOUT_SECS", default = "600")]
+    pub timeout_secs: u64,
+
+    /// How many bytes one git process may write to a stream before its call fails `invalid`.
+    ///
+    /// Must be greater than 0.
+    #[env(from = "GIT_MAX_OUTPUT_BYTES", default = "268435456")]
+    pub max_output_bytes: u64,
 }

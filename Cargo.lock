@@ -3862,7 +3862,6 @@ dependencies = [
  "omnia-sandbox",
  "omnia-test",
  "omnia-wasi-vcs",
- "process-wrap",
  "sha2 0.11.2",
  "tempfile",
  "test-programs",

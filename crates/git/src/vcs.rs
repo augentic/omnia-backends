@@ -37,13 +37,13 @@ use crate::mirror::{Mirror, Staging};
 impl VcsClient for Client {
     fn resolve(&self, repo: Place, revision: String) -> FutureResult<String> {
         tracing::trace!("resolving {revision} in {}", repo.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move { client.rev_parse(&repo, &revision).await }.boxed()
     }
 
     fn descends(&self, repo: Place, ancestor: String, descendant: String) -> FutureResult<bool> {
         tracing::trace!("asking whether {descendant} descends from {ancestor}");
-        let client = self.clone();
+        let client = self.call();
         async move {
             let repo = Repo::open(&client, &repo, false).await?;
             let ancestor = repo.rev_parse(&ancestor).await?;
@@ -55,13 +55,13 @@ impl VcsClient for Client {
 
     fn head(&self, at: Place) -> FutureResult<String> {
         tracing::trace!("reading the head of {}", at.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move { client.rev_parse(&at, "HEAD").await }.boxed()
     }
 
     fn commit(&self, at: Place, message: String) -> FutureResult<Option<String>> {
         tracing::trace!("committing {}", at.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move {
             let repo = Repo::open(&client, &at, true).await?;
             if repo.status().await?.is_empty() {
@@ -78,10 +78,19 @@ impl VcsClient for Client {
         &self, at: Place, revision: String, message: String, policy: Vec<Rule>,
     ) -> FutureResult<Merged> {
         tracing::trace!("merging {revision} into {}", at.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move {
             validate_arg(&revision)?;
             let repo = Repo::open(&client, &at, true).await?;
+
+            // only a working copy with nothing pending takes a merge, so its
+            // unwind drops nothing the merge did not write
+            let pending = repo.status().await?;
+            if !pending.is_empty() {
+                let paths = pending.into_iter().map(|change| change.path).collect();
+                return Err(Error::Pending(paths).into());
+            }
+
             let head = repo.rev_parse(&revision).await?;
             if !repo.begin_merge(&head, &revision).await? {
                 return Ok(Merged {
@@ -96,7 +105,7 @@ impl VcsClient for Client {
 
     fn log(&self, repo: Place, revision: String, base: String) -> FutureResult<Vec<Entry>> {
         tracing::trace!("reading {base}..{revision} in {}", repo.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move {
             let repo = Repo::open(&client, &repo, false).await?;
             let range =
@@ -118,7 +127,7 @@ impl VcsClient for Client {
 
     fn init(&self, at: Place) -> FutureResult<()> {
         tracing::trace!("initialising {}", at.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move {
             // a repository already there is `exists`: git would reinitialise it clean
             if at.dir().exists(".git") {
@@ -142,7 +151,7 @@ impl VcsClient for Client {
             repo.path().display(),
             at.path().display()
         );
-        let client = self.clone();
+        let client = self.call();
         async move {
             validate_arg(&revision)?;
             let repo = Repo::open(&client, &repo, true).await?;
@@ -172,7 +181,7 @@ impl VcsClient for Client {
 
     fn remove(&self, at: Place) -> FutureResult<()> {
         tracing::trace!("removing the working copy at {}", at.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move {
             Repo::open(&client, &at, true).await?.remove_worktree().await?;
             client.forget(&at);
@@ -183,7 +192,7 @@ impl VcsClient for Client {
 
     fn pending(&self, at: Place) -> FutureResult<Vec<Change>> {
         tracing::trace!("reading what is pending at {}", at.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move { Repo::open(&client, &at, false).await?.status().await }.boxed()
     }
 
@@ -191,7 +200,7 @@ impl VcsClient for Client {
         &self, url: String, at: Place, options: CloneOptions, grants: Arc<Grants>,
     ) -> FutureResult<()> {
         tracing::trace!("cloning {} to {}", without_user_info(&url), at.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move {
             validate_arg(&url)?;
 
@@ -280,7 +289,7 @@ impl VcsClient for Client {
 
     fn fetch(&self, repo: Place, remote: String, grants: Arc<Grants>) -> FutureResult<()> {
         tracing::trace!("fetching {} into {}", without_user_info(&remote), repo.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move {
             validate_arg(&remote)?;
             let repo = Repo::open(&client, &repo, true).await?;
@@ -332,7 +341,7 @@ impl VcsClient for Client {
 
     fn label(&self, repo: Place, name: String, revision: String) -> FutureResult<()> {
         tracing::trace!("labelling {revision} as {name} in {}", repo.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move {
             validate_arg(&name)?;
             validate_arg(&revision)?;
@@ -347,7 +356,7 @@ impl VcsClient for Client {
 
     fn labelled(&self, repo: Place, name: String) -> FutureResult<String> {
         tracing::trace!("reading the label {name} in {}", repo.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move {
             validate_arg(&name)?;
             client.hold(&repo, false).await?;
@@ -360,7 +369,7 @@ impl VcsClient for Client {
     fn fetched(&self, repo: Place, remote: String, name: String) -> FutureResult<String> {
         let shown = without_user_info(&remote);
         tracing::trace!("reading {shown}'s label {name} in {}", repo.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move {
             validate_arg(&remote)?;
             validate_arg(&name)?;
@@ -380,7 +389,7 @@ impl VcsClient for Client {
     ) -> FutureResult<()> {
         let shown = without_user_info(&remote);
         tracing::trace!("pushing {label} to {shown} from {}", repo.path().display());
-        let client = self.clone();
+        let client = self.call();
         async move {
             validate_arg(&remote)?;
             validate_arg(&label)?;
@@ -669,7 +678,7 @@ impl<'a> Repo<'a> {
         S: AsRef<OsStr>,
     {
         let command = self.command(mirror, args, &self.frozen_env(env))?;
-        self.client.spawn(command)?.wait().await
+        self.client.exec(command).await
     }
 
     // Run git for the repository over its own common directory: only for a
@@ -681,7 +690,7 @@ impl<'a> Repo<'a> {
         S: AsRef<OsStr>,
     {
         let command = self.command(None, args, env)?;
-        self.client.spawn(command)?.wait().await
+        self.client.exec(command).await
     }
 
     fn frozen_env<'e>(&'e self, env: &[(&'e str, &'e OsStr)]) -> Vec<(&'e str, &'e OsStr)> {
@@ -732,9 +741,7 @@ impl<'a> Repo<'a> {
         serve.stdin(from_fetch).stdout(to_fetch);
         let fill = staging.fill(self.client, commit, [from_pack.into(), to_pack.into()])?;
 
-        let serving = self.client.spawn(serve)?;
-        let filling = self.client.spawn(fill)?;
-        let (served, filled) = tokio::join!(serving.wait(), filling.wait());
+        let (served, filled) = tokio::join!(self.client.exec(serve), self.client.exec(fill));
         let (served, filled) = (served?, filled?);
         if filled.status.success() {
             return Ok(());
@@ -849,11 +856,19 @@ impl<'a> Repo<'a> {
     // backend's to settle by policy rather than git's attributes. False
     // where there was nothing to merge: an ancestor, which git reports clean
     // without starting one. A merge that never started is the refusal git
-    // gave, naming `revision`.
+    // gave, naming `revision`. One cut off by the call's limits is unwound
+    // before its error returns.
     async fn begin_merge(&self, head: &str, revision: &str) -> Result<bool> {
         let args = ["merge", "--no-ff", "--no-commit", "--", head];
-        let output = self.exec(args, &[]).await?;
-        if self.merging().await? {
+        let begun = async { anyhow::Ok((self.exec(args, &[]).await?, self.merging().await?)) };
+        let (output, merging) = match begun.await {
+            Ok(begun) => begun,
+            Err(error) => {
+                self.abort().await;
+                return Err(error);
+            }
+        };
+        if merging {
             return Ok(true);
         }
         if output.status.success() {
@@ -901,10 +916,25 @@ impl<'a> Repo<'a> {
         Ok(self.exec(args, &[]).await?.status.success())
     }
 
-    // Best-effort unwind of a merge git left in progress; a repository with
-    // none to abort is already on its head.
+    // Best-effort unwind of a merge git left in progress. A merge killed
+    // before it recorded `MERGE_HEAD` leaves `merge --abort` nothing to
+    // abort. `merge` only begins on a working copy it found with nothing
+    // pending, so dropping every change undoes what the merge wrote.
     async fn abort(&self) {
-        let _ = self.exec(["merge", "--abort"], &[]).await;
+        if self.unwind(&["merge", "--abort"]).await {
+            return;
+        }
+        if self.unwind(&["reset", "--hard", "--quiet"]).await {
+            self.unwind(&["clean", "-d", "--force", "--quiet"]).await;
+        }
+    }
+
+    async fn unwind(&self, args: &[&str]) -> bool {
+        let Ok(command) = self.command(None, args, &self.frozen_env(&[])) else {
+            return false;
+        };
+        let unwound = self.client.exec_unwinding(command).await;
+        unwound.is_ok_and(|output| output.status.success())
     }
 
     // Detach HEAD when the repository is on the branch `name`, so `branch -f`
@@ -958,7 +988,8 @@ impl<'a> Repo<'a> {
             OsStr::new("--"),
             destination.as_os_str(),
         ];
-        let _ = self.exec_unfrozen(args, &[]).await;
+        let Ok(command) = self.command(None, args, &[]) else { return };
+        let _ = self.client.exec_unwinding(command).await;
     }
 
     // Remove the working copy, pending changes with it. A copy another

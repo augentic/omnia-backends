@@ -60,6 +60,19 @@ Pairs with omnia 0.39.x.
   `remote.<name>.vcs`, or a remote URL across lines, is refused on every
   transport operation, as one that rewrites a URL or sets a proxy already
   was.
+- `omnia-git` holds every call to a deadline and every git process to an
+  output cap
+  ([#201](https://github.com/augentic/omnia-backends/issues/201)):
+  - a call past `GIT_TIMEOUT_SECS`, 600 seconds by default, fails
+    `unavailable`, its wait for a mirror included;
+  - a git process that writes more than `GIT_MAX_OUTPUT_BYTES`, 256 MiB by
+    default, to a stream fails its call `invalid`, as a merge that keeps a
+    larger file does;
+  - a background process a helper starts in git's process group ends with
+    the step that started it, so git's `cache` credential helper keeps no
+    password from one step to the next;
+  - `ConnectOptions` gains `timeout_secs` and `max_output_bytes`, and
+    connecting refuses either at zero.
 - `omnia-kafka` hands the host no more records at once than the handler's
   `max_in_flight`, where that is below its own 64.
 - `omnia-kafka` ends the consumer when it cannot fetch a framed record's
@@ -147,6 +160,11 @@ Pairs with omnia 0.39.x.
     digest in its `etag` field, and states its write limit through
     `BlobStoreClient::limits`;
   - `omnia-nats` refuses both.
+- `omnia_sandbox::run` runs a command once to its exit, held to a bound and
+  to a cap on each stream it captures. It kills the process's group once
+  the process exits, past the bound and when the run is dropped, and fails
+  with `Overflow` past the cap. A stream the caller wired is left alone
+  ([#201](https://github.com/augentic/omnia-backends/issues/201)).
 
 ### Changed
 
@@ -217,6 +235,9 @@ Pairs with omnia 0.39.x.
   headers, where it dropped them, so they reach the guest that receives it.
   It fails `request` with `unsupported`, where the guest saw `other`
   ([#206](https://github.com/augentic/omnia-backends/issues/206)).
+- `omnia-git` kills every process a cancelled call started, where it killed
+  git alone and left the ssh client or credential helper git started
+  running ([#201](https://github.com/augentic/omnia-backends/issues/201)).
 
 ### Security
 

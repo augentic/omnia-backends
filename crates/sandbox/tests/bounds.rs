@@ -1,18 +1,24 @@
 //! What a process `Sandbox::command` holds to its bounds reaches: its roots
 //! as their descriptors opened them, nothing beside them, and no network.
+//! Run through `omnia_sandbox::run`, it is held to a cap on what it writes,
+//! and nothing it forked outlives the run.
 
 mod support;
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
+use std::io::{self, Read as _};
 use std::os::fd::AsFd as _;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Output, Stdio};
+use std::time::Duration;
 
-use omnia_sandbox::{Bounds, Options, Sandbox};
-use support::{BOUND, passed, text};
+use omnia_sandbox::{Bounds, Options, Overflow, Sandbox};
+use support::{BOUND, await_gone, passed, pid_of, text};
+use tokio::process::Command;
+use tokio::time::Instant;
 
 // A read root holding a note, a write root holding a repository's `.git` and
 // the engine's store, and a directory beside both holding a secret.
@@ -50,6 +56,28 @@ impl Tree {
     async fn run(&self, sandbox: &Sandbox, script: &str) -> Output {
         let (read, write) = (open(&self.read), open(&self.write));
         run(sandbox, &write, &[&read], &[&write], script).await
+    }
+
+    // `/bin/sh -c <script>` working in the write root and reading the read
+    // root, with the roots it is held to, kept open until it has run.
+    fn shell(&self, sandbox: &Sandbox, script: &str) -> (Command, [File; 2]) {
+        let (read, write) = (open(&self.read), open(&self.write));
+        let bounds = Bounds {
+            cwd: write.as_fd(),
+            read: &[read.as_fd()],
+            write: &[write.as_fd()],
+        };
+        let mut command = sandbox.command("/bin/sh", &bounds).expect("the bounds hold");
+        command.args(["-c", script]).env("PATH", "/usr/bin:/bin");
+        (command, [read, write])
+    }
+
+    // The pid a script wrote to `name` in the write root, once it is whole.
+    async fn pid(&self, name: &str) -> u32 {
+        let path = self.write.join(name);
+        let written = || fs::read_to_string(&path).is_ok_and(|pid| pid.ends_with('\n'));
+        support::poll(written, BOUND, name).await;
+        pid_of(&fs::read_to_string(&path).expect("the pid file"))
     }
 }
 
@@ -244,4 +272,62 @@ async fn empty_environment() {
     let own = ["PATH", "PWD", "OLDPWD", "SHLVL", "_"];
     let inherited: Vec<_> = names.iter().filter(|name| !own.contains(&name.as_str())).collect();
     assert!(inherited.is_empty(), "inherited from the host: {inherited:?}");
+}
+
+#[tokio::test]
+async fn overflow() {
+    let tree = Tree::new();
+    let sandbox = support::connect(Options::default()).await;
+
+    let script = "sleep 600 & echo $! > sleeper; echo $$ > pid; exec yes";
+    let (mut command, _roots) = tree.shell(&sandbox, script);
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let started = Instant::now();
+    let error = omnia_sandbox::run(command, Duration::from_secs(600), 1024)
+        .await
+        .expect_err("a writer without end passes its cap");
+    assert!(started.elapsed() < BOUND, "the run waited {:?}", started.elapsed());
+    let overflow = error.downcast_ref::<Overflow>().unwrap_or_else(|| panic!("{error:#}"));
+    assert_eq!(overflow.cap, 1024);
+
+    for name in ["pid", "sleeper"] {
+        await_gone(tree.pid(name).await).await;
+    }
+}
+
+#[tokio::test]
+async fn wired_streams() {
+    let tree = Tree::new();
+    let sandbox = support::connect(Options::default()).await;
+
+    let (mut wired, writer) = io::pipe().expect("a pipe");
+    let (mut command, _roots) = tree.shell(&sandbox, "echo wired; echo said >&2");
+    command.stdin(Stdio::null()).stdout(writer).stderr(Stdio::piped());
+    let output = omnia_sandbox::run(command, BOUND, 1024).await.expect("the shell runs");
+    passed(&output, "writing to a wired stream");
+    assert!(output.stdout.is_empty(), "the wired stream was captured");
+    assert_eq!(text(&output.stderr), "said");
+
+    let mut read = String::new();
+    wired.read_to_string(&mut read).expect("reading the wired stream");
+    assert_eq!(read, "wired\n");
+}
+
+#[tokio::test]
+async fn dropped_fork() {
+    let tree = Tree::new();
+    let sandbox = support::connect(Options::default()).await;
+
+    let script = "sleep 600 & echo $! > sleeper; echo $$ > pid; wait";
+    let (mut command, _roots) = tree.shell(&sandbox, script);
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut run = Box::pin(omnia_sandbox::run(command, Duration::from_secs(600), 1024));
+    let pids = tokio::select! {
+        outcome = &mut run => panic!("the shell ended: {outcome:?}"),
+        pids = async { (tree.pid("pid").await, tree.pid("sleeper").await) } => pids,
+    };
+    drop(run);
+
+    await_gone(pids.0).await;
+    await_gone(pids.1).await;
 }

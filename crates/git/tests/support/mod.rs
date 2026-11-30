@@ -12,7 +12,7 @@
 //! Origins lie beneath an `origins` directory a scenario mounts, since a
 //! guest dials no local repository outside its mounts. A network remote is
 //! an ssh fake the host's configuration names, serving repositories outside
-//! every mount and logging each dial.
+//! every mount and logging each dial, or stalling.
 
 #![allow(dead_code, reason = "each suite uses the part of the support it needs")]
 
@@ -22,10 +22,14 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use omnia::{Connect as _, Mount};
 use omnia_git::{Client, ConnectOptions};
 use tempfile::TempDir;
+
+/// How long a process may take to be gone once its death was set in motion.
+pub const GONE: Duration = Duration::from_secs(8);
 
 /// Connects a [`Client`] over `binary`, held to the kernel boundary.
 pub async fn connect(binary: impl AsRef<Path>) -> anyhow::Result<Client> {
@@ -37,16 +41,30 @@ pub async fn connect_unbounded(binary: impl AsRef<Path>) -> anyhow::Result<Clien
     connect_with(binary.as_ref(), true, None).await
 }
 
+/// [`ConnectOptions`] over `binary`, held to the kernel boundary at the default limits.
+pub fn options(binary: &Path) -> ConnectOptions {
+    ConnectOptions {
+        binary: utf8(binary),
+        unbounded: false,
+        mirrors: None,
+        timeout_secs: 600,
+        max_output_bytes: 256 * 1024 * 1024,
+    }
+}
+
 async fn connect_with(
     binary: &Path, unbounded: bool, mirrors: Option<&Path>,
 ) -> anyhow::Result<Client> {
-    let utf8 = |path: &Path| path.to_str().expect("scratch path is UTF-8").to_owned();
     Client::connect_with(ConnectOptions {
-        binary: utf8(binary),
         unbounded,
         mirrors: mirrors.map(utf8),
+        ..options(binary)
     })
     .await
+}
+
+fn utf8(path: &Path) -> String {
+    path.to_str().expect("scratch path is UTF-8").to_owned()
 }
 
 /// One dial the ssh fake took: the directory git dialled from, and what it handed ssh.
@@ -126,6 +144,18 @@ impl Hermetic {
         connect_with(binary.as_ref(), false, Some(&mirrors)).await.expect("connecting over git")
     }
 
+    /// A [`Client`] over the wrapper, held to `timeout_secs` a call and `max_output_bytes` a stream.
+    pub async fn limited(&self, timeout_secs: u64, max_output_bytes: u64) -> Client {
+        Client::connect_with(ConnectOptions {
+            mirrors: Some(utf8(&self.path("mirrors"))),
+            timeout_secs,
+            max_output_bytes,
+            ..options(&self.binary())
+        })
+        .await
+        .expect("connecting a limited client")
+    }
+
     /// Where every client the suite connects keeps its mirrors, resolved.
     pub fn mirrors(&self) -> PathBuf {
         fs::canonicalize(self.path("mirrors")).expect("the mirrors directory")
@@ -154,6 +184,17 @@ impl Hermetic {
             ),
         );
         self.host("core.sshCommand", &ssh.display().to_string());
+    }
+
+    /// Names an ssh fake that accepts the connection and never answers as the host's `core.sshCommand`.
+    ///
+    /// Returns the `ssh://` URL it is dialled at, and the file it records its pid in.
+    pub fn stalled(&self) -> (String, PathBuf) {
+        let ssh = self.path("stalled-ssh");
+        let pid = self.path("stalled-pid");
+        write_script(&ssh, &format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 600\n", pid.display()));
+        self.host("core.sshCommand", &ssh.display().to_string());
+        ("ssh://localhost/stalled.git".to_owned(), pid)
     }
 
     /// A bare repository at `name` outside every mount, and the `ssh://` URL the fake serves it at.
@@ -327,4 +368,55 @@ impl Hermetic {
 fn write_script(path: &Path, body: &str) {
     fs::write(path, body).expect("writing a script");
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("marking it executable");
+}
+
+/// The pid a script wrote as text.
+pub fn pid_of(text: &str) -> u32 {
+    text.trim().parse().unwrap_or_else(|_| panic!("a pid, not {text:?}"))
+}
+
+/// Wait for `pid` to be gone, or fail after [`GONE`].
+pub async fn await_gone(pid: u32) {
+    let deadline = tokio::time::Instant::now() + GONE;
+    while alive(pid) {
+        assert!(tokio::time::Instant::now() < deadline, "pid {pid} outlived its call");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whether `pid` is still running: it answers a probe and is not a zombie.
+#[expect(unsafe_code, reason = "a signal-0 probe is the one portable liveness check for a pid")]
+pub fn alive(pid: u32) -> bool {
+    let Ok(signed) = i32::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 probes for existence and delivers nothing.
+    if unsafe { libc::kill(signed, 0) } != 0 {
+        return false;
+    }
+    !zombie(pid)
+}
+
+cfg_select! {
+    target_os = "linux" => {
+        // A process reparented to a pid 1 that never reaps it stays a zombie.
+        fn zombie(pid: u32) -> bool {
+            fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|stat| proc_state(&stat))
+                == Some('Z')
+        }
+
+        // The command name before the state field may hold spaces and
+        // parentheses, so the split is from the right.
+        fn proc_state(stat: &str) -> Option<char> {
+            let (_, after_name) = stat.rsplit_once(") ")?;
+            after_name.chars().next()
+        }
+    }
+    // Off Linux, what is reparented to pid 1 is reaped as it exits, so there
+    // is no zombie to tell apart.
+    _ => {
+        const fn zombie(_pid: u32) -> bool {
+            false
+        }
+    }
 }

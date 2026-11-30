@@ -4,7 +4,8 @@
 //! The process leads a process group of its own, so one kill reaches
 //! everything it forked. Whatever it left in its group is swept as its exit
 //! is seen. Nothing of a child outlives it. A one-shot runs the same way,
-//! held to a bound and killed past it, or as its run is dropped.
+//! held to a bound and killed past it, or as its run is dropped. Under
+//! [`run`] it is held to a cap on what it writes as well.
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -30,6 +31,8 @@ use crate::session::Session;
 
 const EXIT_GRACE: Duration = Duration::from_millis(250);
 const EXIT_WAIT: Duration = EXIT_GRACE.saturating_mul(2);
+// Long enough for git to remove its lock files on `SIGTERM` before the kill.
+const TERM_GRACE: Duration = Duration::from_secs(1);
 const TAIL_LINES: usize = 20;
 // A line is cut here, so an endless one is read in pieces and never held whole.
 const LINE_BYTES: u64 = 64 * 1024;
@@ -232,10 +235,10 @@ impl std::error::Error for Exit {}
 /// A one-shot that outlived its bound and was killed with everything it
 /// forked.
 ///
-/// [`Command::output`](crate::Command::output) fails with one of these,
-/// downcastable from its error, where the process had not exited within
-/// the bound. A process that could not be spawned or waited on fails with a
-/// plain error.
+/// [`Command::output`](crate::Command::output) and [`run`] fail with one of
+/// these, downcastable from their error, where the process had not exited
+/// within the bound. A process that could not be spawned or waited on fails
+/// with a plain error.
 #[derive(Clone, Debug)]
 pub struct TimedOut {
     /// The program, as the command named it.
@@ -252,51 +255,174 @@ impl fmt::Display for TimedOut {
 
 impl std::error::Error for TimedOut {}
 
+/// A run whose process wrote more than its cap to a stream it captured.
+///
+/// [`run`] fails with one of these, downcastable from its error, once a
+/// piped stream passes the cap. The process is stopped with everything it
+/// forked, as past its bound.
+#[derive(Clone, Debug)]
+pub struct Overflow {
+    /// The program, as the command named it.
+    pub program: String,
+    /// The cap the stream passed, in bytes.
+    pub cap: u64,
+}
+
+impl fmt::Display for Overflow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "`{}` wrote more than {} bytes to one stream", self.program, self.cap)
+    }
+}
+
+impl std::error::Error for Overflow {}
+
+/// Runs `command` once to its exit, held to `bound` and to `cap` bytes a stream.
+///
+/// The process leads a process group of its own, and the whole group is
+/// killed:
+///
+/// - once the process exits, so nothing it forked outlives it;
+/// - past `bound` or `cap`, after a `SIGTERM` and a short grace to clean up;
+/// - when the returned future is dropped.
+///
+/// Every stream is left as `command` set it. The [`Output`] holds what the
+/// process wrote to each stream `command` piped, and nothing for the others.
+///
+/// # Errors
+///
+/// - [`TimedOut`], downcastable from the error, when the process had not
+///   exited within `bound`.
+/// - [`Overflow`], downcastable from the error, when it wrote more than `cap`
+///   bytes to a piped stream.
+/// - A plain error when the process could not be spawned or waited on.
+pub async fn run(command: Command, bound: Duration, cap: u64) -> Result<Output> {
+    let program = program_of(&command);
+    let child = group(command)?;
+    Hold {
+        bound,
+        cap,
+        strict: true,
+    }
+    .run(child, program)
+    .await
+}
+
 // Past `bound` the process is killed with everything it forked. Once it has
 // exited on its own, what it forked is killed too, so a pipe left to a fork
 // closes with it.
 pub async fn output(command: Command, bound: Duration) -> Result<Output> {
     let program = program_of(&command);
-    let mut child = OneShot(launch(command)?);
-    let stdout = child.stdout().take();
-    let stderr = child.stderr().take();
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let mut captured = Box::pin(async {
-        tokio::join!(capture(stdout, &mut out), capture(stderr, &mut err));
-    });
-
-    // the exit, with the pipes drained meanwhile so a full one never blocks it
-    let exited = async {
-        tokio::select! {
-            status = child.wait() => (status, false),
-            () = &mut captured => (child.wait().await, true),
-        }
-    };
-    let (status, drained) = match timeout(bound, exited).await {
-        Ok((status, drained)) => {
-            (status.with_context(|| format!("waiting on `{program}`"))?, drained)
-        }
-        Err(_elapsed) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            bail!(TimedOut { program, bound });
-        }
-    };
-
-    // the sweep, then what the pipes still hold
-    let _ = child.start_kill();
-    if !drained {
-        let _ = timeout(EXIT_GRACE, &mut captured).await;
+    let child = launch(command)?;
+    Hold {
+        bound,
+        cap: OUTPUT_BYTES,
+        strict: false,
     }
-    drop(captured);
-
-    Ok(Output {
-        status,
-        stdout: out,
-        stderr: err,
-    })
+    .run(child, program)
+    .await
 }
+
+// How a one-shot is held. `output`'s keeps the head of a stream past its cap
+// and kills outright. A strict one, `run`'s, fails past its cap and lets the
+// process clean up before the kill.
+#[derive(Clone, Copy)]
+struct Hold {
+    bound: Duration,
+    cap: u64,
+    strict: bool,
+}
+
+impl Hold {
+    async fn run(self, child: Box<dyn ChildWrapper>, program: String) -> Result<Output> {
+        let mut child = OneShot(child);
+        let stdout = child.stdout().take();
+        let stderr = child.stderr().take();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut captured = Box::pin(async {
+            tokio::try_join!(self.capture(stdout, &mut out), self.capture(stderr, &mut err))
+                .map(|((), ())| ())
+        });
+
+        // the exit, with the pipes drained meanwhile so a full one never blocks it
+        let ended = async {
+            tokio::select! {
+                status = child.wait() => Ok((status, false)),
+                captured = &mut captured => match captured {
+                    Ok(()) => Ok((child.wait().await, true)),
+                    Err(overflowed) => Err(overflowed),
+                },
+            }
+        };
+        let (status, drained) = match timeout(self.bound, ended).await {
+            Ok(Ok((status, drained))) => {
+                (status.with_context(|| format!("waiting on `{program}`"))?, drained)
+            }
+            Ok(Err(Overflowed)) => {
+                self.stop(&mut child).await;
+                bail!(Overflow {
+                    program,
+                    cap: self.cap
+                });
+            }
+            Err(_elapsed) => {
+                self.stop(&mut child).await;
+                bail!(TimedOut {
+                    program,
+                    bound: self.bound
+                });
+            }
+        };
+
+        // the sweep, then what the pipes still hold
+        let _ = child.start_kill();
+        if !drained && matches!(timeout(EXIT_GRACE, &mut captured).await, Ok(Err(Overflowed))) {
+            bail!(Overflow {
+                program,
+                cap: self.cap
+            });
+        }
+        drop(captured);
+
+        Ok(Output {
+            status,
+            stdout: out,
+            stderr: err,
+        })
+    }
+
+    // Up to `cap` bytes of the pipe. Past it, a strict hold fails, and any
+    // other reads and drops the rest so the process never blocks on a full
+    // pipe.
+    async fn capture(
+        self, pipe: Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>,
+    ) -> Result<(), Overflowed> {
+        let Some(mut pipe) = pipe else {
+            return Ok(());
+        };
+        let limit = if self.strict { self.cap.saturating_add(1) } else { self.cap };
+        if (&mut pipe).take(limit).read_to_end(into).await.is_err() {
+            return Ok(());
+        }
+        if !self.strict {
+            let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
+        } else if u64::try_from(into.len()).unwrap_or(u64::MAX) > self.cap {
+            return Err(Overflowed);
+        }
+        Ok(())
+    }
+
+    async fn stop(self, child: &mut OneShot) {
+        if self.strict {
+            let _ = child.signal(libc::SIGTERM);
+            let _ = timeout(TERM_GRACE, child.wait()).await;
+        }
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+}
+
+struct Overflowed;
 
 // The one-shot's process: the group is killed as the run is dropped, so a
 // caller that gives up on it mid-command leaves nothing of it behind.
@@ -438,12 +564,15 @@ impl fmt::Display for Tail {
     }
 }
 
+fn launch(mut command: Command) -> Result<Box<dyn ChildWrapper>> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    group(command)
+}
+
 // A process group of its own under `setsid`: a kill reaches everything the
 // process forks, and `/dev/tty` opens nothing inside.
-fn launch(mut command: Command) -> Result<Box<dyn ChildWrapper>> {
+fn group(command: Command) -> Result<Box<dyn ChildWrapper>> {
     let program = program_of(&command);
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-
     let mut command = CommandWrap::from(command);
     command.wrap(KillOnDrop);
     command.wrap(ProcessSession);
@@ -549,17 +678,6 @@ async fn each_line(reader: impl AsyncRead + Unpin, mut each: impl FnMut(String))
             }
         }
         each(String::from_utf8_lossy(&line).into_owned());
-    }
-}
-
-// Up to `OUTPUT_BYTES` of the pipe, the rest read and dropped so the
-// process never blocks on a full pipe.
-async fn capture(pipe: Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>) {
-    let Some(mut pipe) = pipe else {
-        return;
-    };
-    if (&mut pipe).take(OUTPUT_BYTES).read_to_end(into).await.is_ok() {
-        let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
     }
 }
 

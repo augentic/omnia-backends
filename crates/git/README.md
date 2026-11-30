@@ -14,7 +14,7 @@ Git backend for the `omnia:vcs` interface ([`omnia-wasi-vcs`](https://github.com
 | `store` | `descends` | `merge-base --is-ancestor <ancestor> <descendant>`, both resolved first and either unknown `not-found`; read by exit status, 0 true and 1 false |
 | `store` | `head` | `rev-parse --verify HEAD^{commit}`; an unborn branch is `not-found` |
 | `store` | `commit` | `status --porcelain`, then `add -A` and `commit -m`; nothing pending answers no commit |
-| `store` | `merge` | `merge --no-ff --no-commit`, the policy applied from the three commits, then `commit -m`, so the commit carries the message as given, never the `# Conflicts:` hint git wrote to `MERGE_MSG`; a conflict no rule resolves is read back and the merge aborted |
+| `store` | `merge` | `status --porcelain`, refusing pending changes as `pending`, then `merge --no-ff --no-commit`, the policy applied from the three commits, then `commit -m`, so the commit carries the message as given, never the `# Conflicts:` hint git wrote to `MERGE_MSG`; a conflict no rule resolves is read back and the merge aborted |
 | `store` | `log` | `log --first-parent -z --format=%H%x1f%B <base>..<revision>`, both resolved first; newest first, the base left out, a merge one entry |
 | `workspace` | `init` | `init` in the place; a repository already there is `exists` |
 | `workspace` | `add` | `worktree add --no-checkout --detach -- <at> <revision>` in the repository, `<at>` the destination's absolute path; then `rev-parse --absolute-git-dir` in the copy, the gitdir every later operation at the copy runs under as `--git-dir`; then `reset --hard` in the copy, which checks it out. A copy whose checkout fails is removed |
@@ -32,6 +32,8 @@ A transport resolves the remote by the URLs the repository records for it, so a 
 A merge is held before its commit, and the policy is the backend's to apply rather than git's: every path both sides changed since their common ancestor that a rule matches is resolved from the commits themselves, byte for byte — `ours` the working copy's side, `theirs` the merged-in side, `union` both sides' lines each once through `merge-file` over files in the operation's own directory — and staged over whatever git's own attributes made of it, so a repository's `.gitattributes` or `info/attributes` never decides a path the policy names; a path one side alone changed is git's clean merge, whatever rule names it. A rename one side made is followed as git follows it — the other side's change to the old path is a change to the new — and each name is ruled on its own, so a rule over both keeps one side whole. A `union` over a path git cannot merge as lines, a binary, fails the merge rather than seal a guess. A conflict no rule matched abandons the merge: the paths come back as data, `merge --abort` puts the working copy on its head, and nothing of a failed merge stays in progress for a later commit to finish. Nothing of a policy touches the working tree but the resolved paths, so it never shows up in `pending`.
 
 What git reports is read into the typed `omnia:vcs` error — `not-a-repository` (a place holding no repository), `exists`, `not-found`, `denied` (a remote that refuses the caller or wants credentials, or a repository or address outside the guest's mounts), `access` (a remote that cannot be reached), `diverged` (a push alone) — and anything else reaches the guest as `other` with git's own words. A location that does not exist is the runtime's refusal, as `not-a-repository`, before any git runs.
+
+Every call is held to the [provider contract's bound](https://github.com/augentic/omnia/blob/main/docs/reference/provider-contract.md#bound-every-call). A call that runs past `GIT_TIMEOUT_SECS` is `access`, which a guest sees as `unavailable`, and a git process that writes more than `GIT_MAX_OUTPUT_BYTES` to a stream fails its call `invalid`. Each names its setting. Either way the process running is stopped with every process it started, and a merge cut off midway is still aborted.
 
 ## Trust
 
@@ -87,6 +89,10 @@ What stays with the operator:
 | `GIT_BINARY` | `git` | The git to run, a name on `PATH` or a path |
 | `GIT_UNBOUNDED` | `false` | Run git without the kernel boundary, which a host that cannot enforce one requires |
 | `GIT_MIRRORS` | a directory of the backend's own | Where network remotes are mirrored, outside every mount; kept across clients when set |
+| `GIT_TIMEOUT_SECS` | `600` | How long one call may take, every git process it runs and its wait for a mirror included; past it the call fails `unavailable` |
+| `GIT_MAX_OUTPUT_BYTES` | `268435456`, 256 mebibytes | How much one git process may write to each of its output streams; past it the call fails `invalid` |
+
+Connecting refuses `GIT_TIMEOUT_SECS` or `GIT_MAX_OUTPUT_BYTES` at zero.
 
 Connecting runs `git --version` once and refuses a git older than 2.26, the first with `config --show-scope`, or one that does not run, so a deployment fails at startup rather than at its first operation.
 
@@ -105,12 +111,14 @@ With `GIT_UNBOUNDED` set, the backend logs a warning at connect and runs every o
 - A remote's settings other than its URLs, such as `remote.<name>.fetch`, `prune`, or `tagOpt`, since the backend dials by address. The repository's `fetch.prune` and `fetch.pruneTags` still apply.
 - A push to several URLs carrying on past one that refuses it, as git does.
 - A driver the operator declared that needs the network, such as git-lfs.
+- A background process a helper starts and leaves in git's process group, which ends with the step that started it. git's `cache` credential helper keeps passwords in one, so it keeps none from one step to the next. An ssh connection kept open by `ControlPersist` leaves the group, so it stays.
 
 ### Operator limits
 
 - Each mirror is a second, full copy of its remote, so a shallow clone of a network remote still downloads its full history once. The backend's own mirrors go with the client. Mirrors under `GIT_MIRRORS` are kept and never collected.
 - The files git reads of the host are found at connect, so a file the host's configuration starts to include later is readable only once the client reconnects.
 - On macOS, every git the backend runs for a place starts through `sandbox-exec`.
+- A large repository may need either limit raised. A clone over a slow link can take longer than `GIT_TIMEOUT_SECS`, and a merge whose rule keeps a large file, or a long history, can pass `GIT_MAX_OUTPUT_BYTES`.
 
 ## Usage
 
@@ -127,7 +135,7 @@ omnia::runtime!({
 
 ## Tests
 
-`cargo nextest run -p omnia-git` runs every suite against the `git` on `PATH`, under the kernel boundary, over scratch repositories, origins mounted beside the guest's tree, and an ssh fake that serves repositories outside every mount and logs each dial. A scratch global configuration holds every git the suites run, so nothing of the developer's git configuration or repositories is read or written. The suites need the kernel a deployment needs, and on macOS run outside any Seatbelt profile, since one cannot nest.
+`cargo nextest run -p omnia-git` runs every suite against the `git` on `PATH`, under the kernel boundary, over scratch repositories, origins mounted beside the guest's tree, an ssh fake that serves repositories outside every mount and logs each dial, and one that accepts the connection and never answers, which a client with a deadline of seconds dials. A scratch global configuration holds every git the suites run, so nothing of the developer's git configuration or repositories is read or written. The suites need the kernel a deployment needs, and on macOS run outside any Seatbelt profile, since one cannot nest.
 
 ## License
 

@@ -122,7 +122,8 @@ impl FsContainer {
 
     // A name that is not a file, such as one deleted since it was listed, is
     // absent. A record that no longer matches the file is replaced without
-    // the object's lock: a stale record only costs a later digest.
+    // the object's lock, and one that cannot be written is skipped: a stale
+    // or missing record only costs a later digest.
     fn stat(&self, name: String) -> Result<Option<ObjectMetadata>> {
         let path = object_path(&self.dir, &name)?;
         let mut file = match File::open(&path) {
@@ -143,8 +144,10 @@ impl FsContainer {
             let mut data = Vec::new();
             file.read_to_end(&mut data).with_context(|| format!("reading object `{name}`"))?;
             let etag = Etag::of(&data);
-            if let Some(stamp) = stamp {
-                self.record(&name, stamp, &etag)?;
+            if let Some(stamp) = stamp
+                && let Err(err) = self.record(&name, stamp, &etag)
+            {
+                tracing::debug!("skipping the etag record of `{name}`: {err:#}");
             }
             etag
         };

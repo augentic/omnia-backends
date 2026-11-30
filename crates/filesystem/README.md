@@ -31,6 +31,8 @@ backend.
     beside the file's size and modification time, before the rename.
   - A record the file no longer matches, such as after an edit behind the
     backend, is digested again and replaced.
+  - A read never fails for want of a record: where `blobstore-etag/` cannot
+    be written, as on a read-only mount, the digest is computed on every read.
 - Every write and delete serializes on a per-object lock shared by every
   container handle opened from one client, so both preconditions are
   checked and applied as one step. One whose precondition fails returns the

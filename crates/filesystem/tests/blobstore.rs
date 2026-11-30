@@ -170,3 +170,19 @@ async fn external_write() {
     let stale = container.write_data("doc".to_owned(), Bytes::from_static(b"cccc"), when).await;
     assert_eq!(stale.expect("write"), Err(Some(after)), "the recorded etag still held");
 }
+
+// A file where the etag records belong stands in for a read-only mount that
+// root could still write to.
+#[tokio::test]
+async fn unwritable_etags() {
+    let root = TempDir::new().expect("tempdir");
+    let container = snapshots(&client(&root)).await;
+    std::fs::write(root.path().join("blobstore-etag"), b"").expect("block the etag records");
+    std::fs::write(root.path().join("blobstore").join("snapshots").join("doc"), b"doc")
+        .expect("store an object without a record");
+
+    assert_eq!(etag(&container, "doc").await, Some(Etag::of(b"doc")));
+    let listed = container.list_objects(String::new(), None).await.expect("list");
+    let etags: Vec<_> = listed.objects.into_iter().map(|object| object.etag).collect();
+    assert_eq!(etags, [Etag::of(b"doc")]);
+}

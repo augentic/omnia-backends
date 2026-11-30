@@ -14,18 +14,59 @@ use deadpool_postgres::{
 use omnia::Connect;
 use rustls::crypto::{CryptoProvider, ring};
 use rustls::{ClientConfig, RootCertStore};
+use tokio::time::timeout;
 use tokio_postgres::config::SslMode;
+use tokio_postgres::{CancelToken, NoTls};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use tracing::instrument;
 use webpki_roots::TLS_SERVER_ROOTS;
 
 /// `PostgreSQL` backend client managing one or more named connection pools.
 #[derive(Clone)]
-pub struct Client(HashMap<String, Pool>);
+pub struct Client(HashMap<String, Database>);
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client").field("pools", &self.0.keys()).finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+struct Database {
+    pool: Pool,
+    tls: Tls,
+}
+
+// The connector a pool's connections use, which a cancel request opens its
+// own connection with.
+#[derive(Clone)]
+enum Tls {
+    Rustls(MakeRustlsConnect),
+    None,
+}
+
+impl Tls {
+    // The statement's caller fails either way, so a cancel that fails is only
+    // logged.
+    async fn cancel(&self, token: &CancelToken) {
+        let sent = match self {
+            Self::Rustls(tls) => timeout(CREATE_TIMEOUT, token.cancel_query(tls.clone())).await,
+            Self::None => timeout(CREATE_TIMEOUT, token.cancel_query(NoTls)).await,
+        };
+        match sent {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!("failed to cancel a statement: {err}"),
+            Err(_elapsed) => tracing::warn!("failed to cancel a statement: timed out"),
+        }
+    }
+}
+
+impl fmt::Debug for Tls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Rustls(_) => "Rustls",
+            Self::None => "None",
+        })
     }
 }
 
@@ -34,8 +75,8 @@ impl Connect for Client {
 
     #[instrument]
     async fn connect_with(options: Self::ConnectOptions) -> Result<Self> {
-        let mut pools = HashMap::new();
-        let mut tls: Option<MakeRustlsConnect> = None;
+        let mut databases = HashMap::new();
+        let mut rustls: Option<MakeRustlsConnect> = None;
 
         for entry in std::iter::once(&options.default_pool).chain(&options.additional_pools) {
             let mut pg_config: tokio_postgres::Config =
@@ -47,11 +88,11 @@ impl Connect for Client {
             let manager_config = ManagerConfig {
                 recycling_method: RecyclingMethod::Verified,
             };
-            let manager = if use_tls {
-                let tls = tls.get_or_insert_with(tls_connector).clone();
-                Manager::from_config(pg_config, tls, manager_config)
+            let (manager, tls) = if use_tls {
+                let tls = rustls.get_or_insert_with(tls_connector).clone();
+                (Manager::from_config(pg_config, tls.clone(), manager_config), Tls::Rustls(tls))
             } else {
-                Manager::from_config(pg_config, tokio_postgres::NoTls, manager_config)
+                (Manager::from_config(pg_config, NoTls, manager_config), Tls::None)
             };
             let pool = Pool::builder(manager)
                 .config(PoolConfig {
@@ -78,10 +119,10 @@ impl Connect for Client {
                 entry.name
             );
             reap_idle(&pool);
-            pools.insert(entry.name.clone(), pool);
+            databases.insert(entry.name.clone(), Database { pool, tls });
         }
 
-        Ok(Self(pools))
+        Ok(Self(databases))
     }
 }
 

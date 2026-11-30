@@ -3,13 +3,25 @@
 //! Azure Table stores typed entity properties rather than raw JSON blobs.
 //! Top-level JSON fields are flattened into entity properties so that
 //! server-side `OData` `$filter` queries work. Nested objects and arrays
-//! are serialized as JSON string properties.
+//! are serialized as JSON string properties, which the `_omnia_json`
+//! property lists so they read back as values. A field named after one of
+//! Azure's own properties is stored under an `_omnia_` name.
 
-use anyhow::{Context, anyhow};
+use std::borrow::Cow;
+
+use anyhow::{Context, anyhow, bail};
 use omnia_wasi_docstore::{Document, Error};
 use serde_json::{Map, Value};
 
 const SYSTEM_KEYS: &[&str] = &["PartitionKey", "RowKey", "Timestamp"];
+
+// No portable field name starts with `_`, so the backend's own names never
+// collide with a guest's.
+const RESERVED_PREFIX: &str = "_omnia";
+
+// The comma-separated properties holding a nested value as JSON. A property
+// name follows C# identifier rules, so it never holds a comma.
+const JSON_FIELDS: &str = "_omnia_json";
 
 // U+0000 cannot appear in a partition or row key (control characters are
 // disallowed), so it never collides with either.
@@ -56,7 +68,8 @@ const fn is_forbidden_in_key(c: char) -> bool {
 /// # Errors
 ///
 /// - [`Error::Invalid`] when the id holds a character Azure Table forbids
-///   in a key, or the body is not a JSON object.
+///   in a key, the body is not a JSON object, or a field name starts with
+///   `_omnia`, which the backend reserves.
 /// - [`Error::Unsupported`] for an integer past the `i64` range.
 pub fn flatten(doc: &Document) -> anyhow::Result<Value> {
     let (pk, rk) = decode_id(&doc.id)?;
@@ -66,18 +79,30 @@ pub fn flatten(doc: &Document) -> anyhow::Result<Value> {
         .as_object()
         .ok_or_else(|| Error::Invalid(format!("document {:?} is not a JSON object", doc.id)))?;
 
-    let properties = src
-        .iter()
-        .filter(|(key, _)| !is_metadata_key(key))
-        .map(|(key, value)| typed_property(key, value))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let entity: Map<String, Value> = [
+    let mut entity = Map::from_iter([
         ("PartitionKey".to_owned(), Value::String(pk.to_owned())),
         ("RowKey".to_owned(), Value::String(rk.to_owned())),
-    ]
-    .into_iter()
-    .chain(properties.into_iter().flatten())
-    .collect();
+    ]);
+    let mut json_fields = Vec::new();
+    for (key, value) in src {
+        if is_reserved(key) {
+            bail!(Error::Invalid(format!(
+                "document {:?} holds `{key}`, a field name the backend reserves",
+                doc.id
+            )));
+        }
+        if is_odata_key(key) {
+            continue;
+        }
+        let property = property_name(key);
+        if value.is_array() || value.is_object() {
+            json_fields.push(property.clone().into_owned());
+        }
+        entity.extend(typed_property(&property, value)?);
+    }
+    if !json_fields.is_empty() {
+        entity.insert(JSON_FIELDS.to_owned(), Value::String(json_fields.join(",")));
+    }
 
     Ok(Value::Object(entity))
 }
@@ -85,9 +110,10 @@ pub fn flatten(doc: &Document) -> anyhow::Result<Value> {
 /// Convert an entity JSON body into a [`Document`], its id as
 /// [`encode_id`] makes it.
 ///
-/// Metadata properties are stripped; `Edm.Int64` and `Edm.Double` are
-/// restored from their annotations, and nested values stay the JSON strings
-/// [`flatten`] made of them.
+/// - Azure's own properties and the `OData` annotations are stripped.
+/// - `Edm.Int64` and `Edm.Double` are restored from their annotations.
+/// - A nested value [`flatten`] stored as JSON reads back as the value.
+/// - A field stored under an `_omnia_` name reads back under its own.
 ///
 /// # Errors
 ///
@@ -105,22 +131,63 @@ pub fn unflatten(entity: &Value) -> anyhow::Result<Document> {
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("entity missing RowKey"))?;
     let id = encode_id(pk, rk);
+    let json_fields: Vec<&str> = obj
+        .get(JSON_FIELDS)
+        .and_then(Value::as_str)
+        .map_or_else(Vec::new, |s| s.split(',').collect());
 
     let mut data_map = Map::new();
     for (key, value) in obj {
-        if is_metadata_key(key) {
+        if SYSTEM_KEYS.contains(&key.as_str()) || key == JSON_FIELDS || is_odata_key(key) {
             continue;
         }
-        let restored = restore_typed_value(obj, key, value);
-        data_map.insert(key.clone(), restored);
+        let mut restored = restore_typed_value(obj, key, value);
+        if json_fields.contains(&key.as_str()) {
+            restored = parse_nested(restored);
+        }
+        data_map.insert(field_name(key).to_owned(), restored);
     }
 
     let data = serde_json::to_vec(&data_map).context("serializing document body")?;
     Ok(Document { id, data })
 }
 
-fn is_metadata_key(key: &str) -> bool {
-    SYSTEM_KEYS.contains(&key) || key.starts_with("odata.") || key.ends_with("@odata.type")
+// A body field named after one of Azure's own properties is stored as
+// `_omnia_<name>`.
+pub(crate) fn property_name(field: &str) -> Cow<'_, str> {
+    if SYSTEM_KEYS.contains(&field) {
+        Cow::Owned(format!("{RESERVED_PREFIX}_{field}"))
+    } else {
+        Cow::Borrowed(field)
+    }
+}
+
+fn field_name(property: &str) -> &str {
+    property
+        .strip_prefix(RESERVED_PREFIX)
+        .and_then(|rest| rest.strip_prefix('_'))
+        .filter(|name| SYSTEM_KEYS.contains(name))
+        .unwrap_or(property)
+}
+
+pub(crate) fn is_reserved(field: &str) -> bool {
+    field.starts_with(RESERVED_PREFIX)
+}
+
+fn is_odata_key(key: &str) -> bool {
+    key.starts_with("odata.") || key.ends_with("@odata.type")
+}
+
+// A listed value some other program changed to text that is not an object
+// or array stays the string it is.
+fn parse_nested(value: Value) -> Value {
+    let Value::String(json) = &value else {
+        return value;
+    };
+    serde_json::from_str::<Value>(json)
+        .ok()
+        .filter(|parsed| parsed.is_array() || parsed.is_object())
+        .unwrap_or(value)
 }
 
 // Annotate what the service cannot infer from raw JSON: doubles, and

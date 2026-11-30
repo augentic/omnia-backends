@@ -13,6 +13,8 @@
 use anyhow::bail;
 use omnia_wasi_docstore::{Condition, Error, Filter, Test, Value};
 
+use super::document;
+
 /// Translate a [`Filter`] to an `OData` `$filter` string, `None` when it selects every entity.
 ///
 /// Each group is an `or` of its conditions in parentheses, and the groups
@@ -23,7 +25,8 @@ use omnia_wasi_docstore::{Condition, Error, Filter, Test, Value};
 /// - [`Error::Unsupported`] for a condition Azure Table cannot evaluate
 ///   server-side, anywhere in the filter: a [`Test::Null`],
 ///   [`Test::StartsWith`], [`Test::EndsWith`], [`Test::Contains`], or
-///   [`Test::ArrayContains`], or a dotted field path.
+///   [`Test::ArrayContains`], a dotted field path, or a field starting with
+///   `_omnia`, which the backend reserves.
 /// - [`Error::Invalid`] for an empty group, an [`Test::In`] with no values, or
 ///   any other field that is not an identifier.
 pub fn to_odata(filter: &Filter) -> anyhow::Result<Option<String>> {
@@ -43,7 +46,8 @@ pub fn to_odata(filter: &Filter) -> anyhow::Result<Option<String>> {
 fn condition(condition: &Condition) -> anyhow::Result<String> {
     let Condition { field, test, negated } = condition;
     validate_field(field)?;
-    let compare = |op: &str, value: &Value| format!("{field} {op} {}", odata_value(value));
+    let property = document::property_name(field);
+    let compare = |op: &str, value: &Value| format!("{property} {op} {}", odata_value(value));
 
     let test = match test {
         Test::Eq(value) => compare("eq", value),
@@ -81,6 +85,11 @@ fn condition(condition: &Condition) -> anyhow::Result<String> {
 // dotted path of identifiers names a nested field, which the table holds as
 // a JSON string it cannot filter into.
 fn validate_field(field: &str) -> anyhow::Result<()> {
+    if document::is_reserved(field) {
+        bail!(Error::Unsupported(format!(
+            "field '{field}' is not supported by Azure Table — the backend reserves names starting with `_omnia`"
+        )));
+    }
     if is_identifier(field) {
         return Ok(());
     }

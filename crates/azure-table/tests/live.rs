@@ -119,8 +119,9 @@ async fn insert_get_delete() -> Result<()> {
 
 // The service accepts every mapped Edm shape and the annotations restore
 // fidelity on the way back: Int64 beyond i32 range returns as a JSON number,
-// doubles stay f64, nulls are omitted, nested values come back as their
-// JSON-string serialization. A second `put` proves upsert semantics.
+// doubles stay f64, nulls are omitted, and a string of JSON stays a string.
+// With no nested value the entity carries no `_omnia_json`, as one an
+// earlier release wrote does. A second `put` proves upsert semantics.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live: needs Azure Table Storage (AZURE_STORAGE_ACCOUNT/KEY); run with --run-ignored"]
 async fn edm_type() -> Result<()> {
@@ -137,8 +138,8 @@ async fn edm_type() -> Result<()> {
             "Big": big,
             "Rating": 4.5,
             "Missing": null,
-            "Meta": {"x": 1},
-            "Tags": ["a", "b"],
+            "Meta": r#"{"x":1}"#,
+            "Tags": r#"["a","b"]"#,
         }))?,
     };
 
@@ -154,8 +155,8 @@ async fn edm_type() -> Result<()> {
     let rating = body["Rating"].as_f64().expect("Edm.Double restores as f64");
     assert!((rating - 4.5).abs() < f64::EPSILON, "{body}");
     assert!(body.get("Missing").is_none(), "null fields are omitted: {body}");
-    assert_eq!(body["Meta"].as_str(), Some(r#"{"x":1}"#), "nested object as JSON string");
-    assert_eq!(body["Tags"].as_str(), Some(r#"["a","b"]"#), "array as JSON string");
+    assert_eq!(body["Meta"].as_str(), Some(r#"{"x":1}"#), "a string of an object stays text");
+    assert_eq!(body["Tags"].as_str(), Some(r#"["a","b"]"#), "a string of an array stays text");
 
     // Upsert: a second put replaces the entity.
     let updated = Document {
@@ -166,6 +167,48 @@ async fn edm_type() -> Result<()> {
     let got = client.get(TABLE.to_owned(), id.clone()).await?.expect("document present");
     let body: Value = serde_json::from_slice(&got.data)?;
     assert_eq!(body["Name"], "Grace Hopper", "put upserts");
+
+    client.delete(TABLE.to_owned(), id).await?;
+    Ok(())
+}
+
+// A portable body reads back as stored, nested values and fields named after
+// Azure's own properties included. The `Timestamp` value is unique to this
+// run, so a table-wide query on it matches this document alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs Azure Table Storage (AZURE_STORAGE_ACCOUNT/KEY); run with --run-ignored"]
+async fn portable_body() -> Result<()> {
+    let client = client().await?;
+
+    let pk = unique_partition("portable");
+    let id = encode_id(&pk, "row");
+    let stored = json!({
+        "Name": "Ada Lovelace",
+        "Meta": {"level": 2, "flags": [true, false], "owner": {"name": "Grace"}},
+        "Tags": ["a", {"b": 1}, [2.5]],
+        "Raw": "[1]",
+        "PartitionKey": "guest-partition",
+        "RowKey": "guest-row",
+        "Timestamp": pk,
+    });
+    let doc = Document {
+        id: id.clone(),
+        data: serde_json::to_vec(&stored)?,
+    };
+
+    client.put(TABLE.to_owned(), doc).await?;
+    let got = client.get(TABLE.to_owned(), id.clone()).await?.expect("document present");
+    let body: Value = serde_json::from_slice(&got.data)?;
+    assert_eq!(body, stored, "get returns the body put");
+
+    let filter = vec![vec![test("Timestamp", Test::Eq(text(&pk)))]];
+    let result = client.query(TABLE.to_owned(), filter, opts()).await?;
+    let [found] = result.documents.as_slice() else {
+        panic!("the Timestamp filter matches one document: {:?}", result.documents);
+    };
+    assert_eq!(found.id, id);
+    let body: Value = serde_json::from_slice(&found.data)?;
+    assert_eq!(body, stored, "query returns the body put");
 
     client.delete(TABLE.to_owned(), id).await?;
     Ok(())

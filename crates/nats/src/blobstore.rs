@@ -13,7 +13,8 @@ use chrono::Utc;
 use futures::{FutureExt, StreamExt};
 use omnia::FutureResult;
 use omnia_wasi_blobstore::{
-    BlobStoreClient, Container, ContainerMetadata, ObjectMetadata, Page, missing_container,
+    BlobStoreClient, Container, ContainerMetadata, Error, Etag, ObjectMetadata, Page, Precondition,
+    missing_container,
 };
 use tokio::io::AsyncReadExt;
 
@@ -153,13 +154,19 @@ impl Container for NatsContainer {
         .boxed()
     }
 
-    fn write_data(&self, name: String, data: Bytes) -> FutureResult<()> {
+    fn write_data(
+        &self, name: String, data: Bytes, when: Option<Precondition>,
+    ) -> FutureResult<Result<Etag, Option<Etag>>> {
         tracing::trace!("writing object data: {name}");
         let store = self.store.clone();
 
         async move {
-            store.put(name.as_str(), &mut data.as_ref()).await.context("writing object")?;
-            Ok(())
+            if when.is_some() {
+                bail!(unconditional("write"));
+            }
+            let info =
+                store.put(name.as_str(), &mut data.as_ref()).await.context("writing object")?;
+            Ok(Ok(Etag::from(info.nuid)))
         }
         .boxed()
     }
@@ -191,15 +198,20 @@ impl Container for NatsContainer {
         .boxed()
     }
 
-    fn delete_object(&self, name: String) -> FutureResult<()> {
+    fn delete_object(
+        &self, name: String, when: Option<Etag>,
+    ) -> FutureResult<Result<(), Option<Etag>>> {
         let store = self.store.clone();
 
         async move {
+            if when.is_some() {
+                bail!(unconditional("delete"));
+            }
             match store.delete(name).await {
                 Err(err) if err.kind() != DeleteErrorKind::NotFound => {
                     Err(err).context("deleting object")
                 }
-                _ => Ok(()),
+                _ => Ok(Ok(())),
             }
         }
         .boxed()
@@ -236,14 +248,18 @@ impl Container for NatsContainer {
     }
 }
 
-// an object without a modification time takes its container's
+// the object store gives each write a new `nuid`, and an object without a
+// modification time takes its container's
 fn object_metadata(container: &ContainerMetadata, info: ObjectInfo) -> ObjectMetadata {
-    ObjectMetadata {
-        name: info.name,
-        created_at: info
-            .modified
-            .and_then(|time| u64::try_from(time.unix_timestamp()).ok())
-            .unwrap_or(container.created_at),
-        size: info.size as u64,
-    }
+    let modified_at = info
+        .modified
+        .and_then(|time| u64::try_from(time.unix_timestamp()).ok())
+        .unwrap_or(container.created_at);
+    ObjectMetadata::new(info.name, info.size as u64, modified_at, Etag::from(info.nuid))
+}
+
+// the object store's client library offers no write or delete that checks
+// what is stored first
+fn unconditional(call: &str) -> Error {
+    Error::Unsupported(format!("this backend cannot {call} an object conditionally"))
 }

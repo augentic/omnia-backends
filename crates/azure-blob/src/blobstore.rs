@@ -5,19 +5,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use azure_core::error::ErrorKind;
-use azure_core::http::RequestContent;
 use azure_core::time::OffsetDateTime;
-use azure_storage_blob::BlobServiceClient;
 use azure_storage_blob::models::{
-    BlobClientDownloadOptions, BlobClientGetPropertiesResultHeaders,
-    BlobContainerClientCreateOptions, BlobContainerClientDeleteOptions,
+    BlobClientDeleteOptions, BlobClientDownloadOptions, BlobClientGetPropertiesResultHeaders,
+    BlobClientUploadOptions, BlobContainerClientCreateOptions, BlobContainerClientDeleteOptions,
     BlobContainerClientListBlobsOptions, HttpRange, StorageErrorCode,
 };
+use azure_storage_blob::{BlobClient, BlobServiceClient};
 use bytes::Bytes;
 use futures::{FutureExt, TryStreamExt};
 use omnia::FutureResult;
 use omnia_wasi_blobstore::{
-    BlobStoreClient, Container, ContainerMetadata, ObjectMetadata, Page, missing_container,
+    BlobStoreClient, Container, ContainerMetadata, Etag, ObjectMetadata, Page, Precondition,
+    missing_container,
 };
 
 use crate::{Client, STORE_CONTAINER};
@@ -194,19 +194,36 @@ impl Container for AzureBlobContainer {
         .boxed()
     }
 
-    fn write_data(&self, name: String, data: Bytes) -> FutureResult<()> {
+    fn write_data(
+        &self, name: String, data: Bytes, when: Option<Precondition>,
+    ) -> FutureResult<Result<Etag, Option<Etag>>> {
         tracing::trace!("writing object data: {name}");
         let blob_client = self.service.blob_client(&self.name, &name);
         let container = self.name.clone();
 
         async move {
-            // the SDK's `RequestContent` only converts from `Vec<u8>`
-            let content = RequestContent::from(data.to_vec());
-            blob_client
-                .upload(content, None)
-                .await
-                .map_err(|err| fault(err, &container, "uploading blob"))?;
-            Ok(())
+            let conditional = when.is_some();
+            let options = match when {
+                None => BlobClientUploadOptions::default(),
+                Some(Precondition::Absent) => BlobClientUploadOptions::default().if_not_exists(),
+                Some(Precondition::Matches(etag)) => BlobClientUploadOptions {
+                    if_match: Some(String::from(etag).into()),
+                    ..Default::default()
+                },
+            };
+            match blob_client.upload(data.into(), Some(options)).await {
+                Ok(uploaded) => Ok(Ok(token(uploaded.etag)?)),
+                Err(err)
+                    if conditional
+                        && storage_code(&err) == Some(StorageErrorCode::BlobNotFound) =>
+                {
+                    Ok(Err(None))
+                }
+                Err(err) if conditional && refused(&err) => {
+                    Ok(Err(current_etag(&blob_client, &container).await?))
+                }
+                Err(err) => Err(fault(err, &container, "uploading blob")),
+            }
         }
         .boxed()
     }
@@ -227,35 +244,48 @@ impl Container for AzureBlobContainer {
                 .await
                 .map_err(|err| fault(err, &container, "paginating blob list"))?;
 
-            let mut objects: Vec<_> = items
-                .into_iter()
-                .filter_map(|item| {
-                    let properties = item.properties.unwrap_or_default();
-                    Some(ObjectMetadata {
-                        name: item.name?,
-                        created_at: properties.creation_time.map_or(0, unix_secs),
-                        size: properties.content_length.unwrap_or(0),
-                    })
-                })
-                .filter(|object| after.as_ref().is_none_or(|after| &object.name > after))
-                .collect();
+            let mut objects = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(name) = item.name else { continue };
+                if after.as_ref().is_some_and(|after| &name <= after) {
+                    continue;
+                }
+                let properties = item.properties.unwrap_or_default();
+                objects.push(ObjectMetadata::new(
+                    name,
+                    properties.content_length.unwrap_or(0),
+                    properties.last_modified.map_or(0, unix_secs),
+                    token(properties.etag)?,
+                ));
+            }
             objects.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             Ok(Page { objects, next: None })
         }
         .boxed()
     }
 
-    fn delete_object(&self, name: String) -> FutureResult<()> {
+    fn delete_object(
+        &self, name: String, when: Option<Etag>,
+    ) -> FutureResult<Result<(), Option<Etag>>> {
         tracing::trace!("deleting object: {name}");
         let blob_client = self.service.blob_client(&self.name, &name);
         let container = self.name.clone();
 
         async move {
-            match blob_client.delete(None).await {
-                Err(err) if storage_code(&err) != Some(StorageErrorCode::BlobNotFound) => {
-                    Err(fault(err, &container, "deleting blob"))
+            let conditional = when.is_some();
+            let options = BlobClientDeleteOptions {
+                if_match: when.map(|etag| String::from(etag).into()),
+                ..Default::default()
+            };
+            match blob_client.delete(Some(options)).await {
+                Ok(_) => Ok(Ok(())),
+                Err(err) if storage_code(&err) == Some(StorageErrorCode::BlobNotFound) => {
+                    Ok(if conditional { Err(None) } else { Ok(()) })
                 }
-                _ => Ok(()),
+                Err(err) if conditional && refused(&err) => {
+                    Ok(Err(current_etag(&blob_client, &container).await?))
+                }
+                Err(err) => Err(fault(err, &container, "deleting blob")),
             }
         }
         .boxed()
@@ -289,14 +319,41 @@ impl Container for AzureBlobContainer {
                 }
                 Err(err) => return Err(fault(err, &container_name, "getting blob properties")),
             };
-            Ok(Some(ObjectMetadata {
+            Ok(Some(ObjectMetadata::new(
                 name,
-                size: response.content_length().ok().flatten().unwrap_or(0),
-                created_at: response.creation_time().ok().flatten().map_or(0, unix_secs),
-            }))
+                response.content_length().ok().flatten().unwrap_or(0),
+                response.last_modified().ok().flatten().map_or(0, unix_secs),
+                token(response.etag()?)?,
+            )))
         }
         .boxed()
     }
+}
+
+// a refused `If-None-Match: *` is `BlobAlreadyExists`, and a refused
+// `If-Match` on a blob that exists is `ConditionNotMet`
+fn refused(err: &azure_core::Error) -> bool {
+    matches!(
+        storage_code(err),
+        Some(StorageErrorCode::BlobAlreadyExists | StorageErrorCode::ConditionNotMet)
+    )
+}
+
+// the service names no etag in a refusal, so the conflict reads it afterwards
+async fn current_etag(blob_client: &BlobClient, container: &str) -> anyhow::Result<Option<Etag>> {
+    match blob_client.get_properties(None).await {
+        Ok(response) => Ok(Some(token(response.etag()?)?)),
+        Err(err) if storage_code(&err) == Some(StorageErrorCode::BlobNotFound) => Ok(None),
+        Err(err) => Err(fault(err, container, "getting blob properties")),
+    }
+}
+
+// a listing reports a blob's etag bare where a response header quotes it, so
+// every etag takes the quoted form `If-Match` sends back
+fn token(etag: Option<azure_core::http::Etag>) -> anyhow::Result<Etag> {
+    let etag = String::from(etag.context("the service reported no etag for the blob")?);
+    let quoted = if etag.starts_with('"') { etag } else { format!("\"{etag}\"") };
+    Ok(Etag::from(quoted))
 }
 
 // the whole blob takes no `Range` header, and a read to the end no last byte

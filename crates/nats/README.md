@@ -50,6 +50,10 @@ MSRV: Rust 1.100
   `omnia_wasi_blobstore::missing_container`, which reaches a guest as
   the code `not-found`.
 - Deleting an absent object or store succeeds.
+- An object's etag is the identifier (`nuid`) the object store gives each
+  write, and its modification time is the object's last write.
+- Both preconditions fail with `unsupported` and change nothing, because the
+  object store's client library has no conditional write.
 
 ## Configuration
 
@@ -109,7 +113,9 @@ let client = Client::connect_with(options).await?;
 [`tests/live.rs`](tests/live.rs) exercises the `wasi-messaging`, `omnia:keyvalue`,
 and `wasi-blobstore` boundaries against a real server. `keyvalue_state_store` and
 `blobstore_blob_store` run the shared `omnia_test::contract` `state` and `blob` rows from
-a real guest, the latter covering the container rules above. The other key-value tests
+a real guest, the latter covering the container rules above. `blobstore_conditional` runs
+the conditional blob writes and deletes from a real guest, which expects both preconditions
+refused. The other key-value tests
 cover the atomics under contention and a bucket gaining per-message TTL when
 opened. Every test is `#[ignore]`d so it never runs in CI.
 

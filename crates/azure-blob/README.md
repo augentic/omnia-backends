@@ -12,7 +12,14 @@ Maps blobstore containers to Azure Blob containers and blobs to block blobs usin
   the code `not-found`. Each open makes one request. A call on an object
   in a container that no longer exists fails the same way, from the
   `ContainerNotFound` code the service answers.
-- An absent blob reads as absent, and deleting one succeeds.
+- An absent blob reads as absent, and deleting one without a precondition succeeds.
+- An object's etag is the service's `ETag` header, which every write changes, and its
+  modification time is the blob's last-modified time.
+- The service checks both preconditions. A write that needs the name absent
+  sends `If-None-Match: *`, and a write or delete that needs an etag sends
+  `If-Match`. On a refusal the backend reads the blob's properties for the
+  conflict's current etag, so a write in between can make it newer than the
+  one refused.
 - A range that starts past the end of a blob reads as empty, which the service
   answers with `InvalidRange`.
 - Creating a container that exists opens it, and deleting an absent one succeeds.
@@ -81,6 +88,8 @@ Azurite).
 
 - `blobstore_blob_store` runs the shared `omnia_test::contract::blob` rows from
   a real guest, which cover the container rules and ranged reads above.
+- `blobstore_conditional` runs the conditional writes and deletes from a real
+  guest, which expects both preconditions checked.
 - `package_store` round-trips a release through the package store.
 
 Each run prefixes the rows' containers with `omnia-live-<pid>`, because Azure

@@ -98,7 +98,8 @@ async fn shared_name() {
     let container = store.create_container("default".to_owned()).await.expect("create container");
 
     put(&bucket, "entry", b"kv", Some(Duration::from_hours(1))).await;
-    container.write_data("entry".to_owned(), Bytes::from_static(b"blob")).await.expect("write");
+    let written = container.write_data("entry".to_owned(), Bytes::from_static(b"blob"), None);
+    written.await.expect("write").expect("an unconditional write");
 
     assert_eq!(value(&bucket, "entry").await, Some(b"kv".to_vec()));
     assert_eq!(

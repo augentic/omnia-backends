@@ -4,7 +4,8 @@ Filesystem provider for `omnia:blobstore` and `wasi:keyvalue`: durable,
 local, network-free storage over one shared root directory — the
 local-first counterpart to the network-service backends (Azure Blob, Redis,
 MongoDB, NATS). One `Client` serves both surfaces from disjoint subtrees of
-the root (`blobstore/`, and `keyvalue/` with its `keyvalue-ttl/` deadlines),
+the root (`blobstore/` with its `blobstore-etag/` digests, and `keyvalue/`
+with its `keyvalue-ttl/` deadlines),
 so same-named containers and buckets never collide. A local package store for the plugin loader is
 omnia's own `FsStore`, named by the deployment's `plugins.store`, not a
 backend.
@@ -23,9 +24,21 @@ backend.
 - `delete-container` and `delete-object` succeed when their target is
   already absent.
 - Writes are temp-file + atomic-rename: an object is either fully visible or
-  absent, never torn, and concurrent same-name writes are benign (last
-  rename wins).
-- `object-info` reports size and created-at from file metadata.
+  absent, never torn.
+- An object's etag is a SHA-256 digest of its bytes, and its modification
+  time is the file's.
+  - A write records the digest at the same path under `blobstore-etag/`,
+    beside the file's size and modification time, before the rename.
+  - A record the file no longer matches, such as after an edit behind the
+    backend, is digested again and replaced.
+  - A read never fails for want of a record: where `blobstore-etag/` cannot
+    be written, as on a read-only mount, the digest is computed on every read.
+- Every write and delete serializes on a per-object lock shared by every
+  container handle opened from one client, so both preconditions are
+  checked and applied as one step. One whose precondition fails returns the
+  current etag.
+- Scope: the lock serializes writers within one host process, as on the
+  key-value side.
 
 ## Keyvalue
 
@@ -91,7 +104,15 @@ root, through `Client::connect_with(ConnectOptions { root, buckets })`.
 [`tests/blobstore.rs`](tests/blobstore.rs) and
 [`tests/keyvalue.rs`](tests/keyvalue.rs) run the shared
 `omnia_test::contract::blob` and `omnia_test::contract::state` rows from a real
-guest, over a temporary root. The other tests cover what no guest reaches, such
-as a write through a stale container handle and the names the backend refuses.
+guest, over a temporary root, and `blobstore_conditional` runs the conditional
+blob writes and deletes, expecting both preconditions checked. The other tests
+cover what no guest reaches:
+
+- a write through a stale container handle, and the names the backend refuses;
+- `conditional_contention`, 16 conditional writes racing through handles of
+  one client, of which one lands;
+- `reopen`, an etag that still holds in a second client over the same root;
+- `external_write`, a same-size edit behind the backend that changes the etag.
+
 Nothing needs a service, so every test runs on
 `cargo nextest run -p omnia-filesystem --all-features`, and in CI.

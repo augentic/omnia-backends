@@ -19,6 +19,7 @@ use tracing::instrument;
 pub struct Client {
     root: PathBuf,
     locks: keyvalue::LockRegistry,
+    objects: blobstore::ObjectLocks,
     buckets: Arc<HashSet<String>>,
 }
 
@@ -42,6 +43,7 @@ impl Client {
         Ok(Self {
             root,
             locks: Arc::default(),
+            objects: Arc::default(),
             buckets: Arc::new(buckets),
         })
     }

@@ -17,8 +17,7 @@ MSRV: Rust 1.100
 | `KAFKA_BROKERS` | yes | | Comma-separated broker addresses |
 | `KAFKA_USERNAME` | no | | SASL username (enables `SASL_SSL`) |
 | `KAFKA_PASSWORD` | no | | SASL password |
-| `KAFKA_PARTITION_COUNT` | no | `12` | Partition count for custom partitioner |
-| `KAFKA_PARTITIONER` | no | `kafkajs` | Key-to-partition scheme for sends without `metadata["partition"]`: `kafkajs` matches the Node and .NET producers, `java` matches Kafka's Java client |
+| `KAFKA_PARTITIONER` | no | `kafkajs` | Key-to-partition scheme, placing each keyed message by its topic's partition count: `kafkajs` matches the Node and .NET producers, `java` matches Kafka's Java client |
 | `KAFKA_TOPICS` | no | | Comma-separated topics for consumer |
 | `KAFKA_TOPIC_PREFIX` | no | | Prefix prepended to every produced and consumed topic, and stripped from delivered records |
 | `KAFKA_CONSUMER_GROUP` | with `KAFKA_TOPICS` | | Consumer group ID |
@@ -31,7 +30,7 @@ MSRV: Rust 1.100
 
 ### Consuming
 
-Each record reaches the guest with `metadata` carrying `key`, `source-partition`, `offset`, `timestamp` and the record's headers. The partition is not under `partition`, which on a send names the destination: a guest forwarding a record's metadata keeps its key and lets the partitioner place it. At most 64 records are being handled at once, or fewer where the handler takes fewer. Records sharing a key are handled one at a time in offset order; records with different keys run concurrently.
+Each record reaches the guest with `metadata` carrying the record's headers, and `key`, `source-partition`, `offset` and `timestamp`, which replace any header of the same name. A guest that forwards a record's metadata keeps its key, and sends the other three on as headers, which the next consumer replaces with its own record's. At most 64 records are being handled at once, or fewer where the handler takes fewer. Records sharing a key are handled one at a time in offset order; records with different keys run concurrently.
 
 With a registry configured, a payload that carries the Confluent wire-format header (first byte `0x00`, then a big-endian schema id) is unwrapped and validated against the schema its header names, fetched by id and kept for the life of the process. A payload without the header is passed through untouched, with one `warn` per topic. A framed record the guest must not see is dropped without running a guest, logged at `error`, counted as `discarded_messages` with a `reason`, and committed past:
 
@@ -51,13 +50,13 @@ Delivery is at-least-once. A record's offset is eligible to commit once the gues
 
 ### Producing
 
-`send` returns once librdkafka has queued the message; an `Err` means nothing was sent, and is counted as `publish_refused` with a `reason`. Delivery happens in the background with librdkafka's retries, up to 120 s; a message that cannot be delivered in that time is logged with its key and counted, and the record that produced it is still committed. A message with no `metadata["key"]` is sent with a null key. `metadata["partition"]` takes precedence over the partitioner. `request` is not supported and returns an error.
+`send` returns once librdkafka has queued the message; an `Err` means nothing was sent, and is counted as `publish_refused` with a `reason`. Delivery happens in the background with librdkafka's retries, up to 120 s; a message that cannot be delivered in that time is logged with its key and counted, and the record that produced it is still committed. A message with no `metadata["key"]` is sent with a null key. Every other metadata entry is sent as a header of the same name, so the message's content type travels as `content-type`. `request` fails with `unsupported`.
 
 With a registry configured, the first send to a topic looks up the latest schema under `<topic>-value` and keeps the answer for the life of the process, so a new schema version is picked up on restart. A topic with no subject (404) sends unframed, with one `warn`. Otherwise the payload is validated and framed, or refused:
 
 | `reason` | When |
 |----------|------|
-| `refused` | librdkafka would not queue it: queue full after one retry, too large, invalid partition |
+| `refused` | librdkafka would not queue it: queue full after one retry, or too large |
 | `registry_unavailable` | The registry could not be reached, timed out, or answered with an error other than 404; not cached, so the next send asks again |
 | `invalid_schema` | The subject's schema is not JSON, or is not a JSON Schema the backend can compile |
 | `invalid_payload` | The payload is not JSON, or fails the topic's schema; logged at `error` with the validation errors |
@@ -119,8 +118,9 @@ let client = Client::connect_with(options).await?;
 
 [`tests/live.rs`](tests/live.rs) exercises the `wasi-messaging` boundary against a
 real broker, with the test playing the host's `Handler`: keyed sends must
-land on the partitions the configured partitioner predicts, under both the
-`kafkajs` and `java` schemes, and (when a Schema Registry is reachable)
+land where each scheme's own producer puts them, under both the `kafkajs`
+and `java` schemes, on topics of 6 and 24 partitions, and (when a Schema
+Registry is reachable)
 framed sends must carry the Confluent wire format and decode back through
 `consume`, a record framed under an id the registry does not have is
 dropped and committed past, an unframed payload on a topic that has a
@@ -139,6 +139,10 @@ running, and the record behind it on its key still arrives.
 behind it on its key, then checks that the consumer returns once the first
 completes, hands over nothing more, and keeps the commit before the record
 that waited.
+`headers` sends a message whose metadata holds a content type, a
+correlation id and a `partition` entry, then checks that the record
+carries all three as headers and no `key` header, lands where its key puts
+it, and reaches the handler with all three.
 The tests are `#[ignore]`d so they never run in CI; run them explicitly:
 
 ```bash

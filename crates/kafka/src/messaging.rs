@@ -5,12 +5,12 @@ use std::time::Duration;
 use anyhow::{Context as _, anyhow};
 use futures::future::FutureExt;
 use omnia::FutureResult;
-use omnia_wasi_messaging::{Endpoint, Handler, Message, MessagingClient, Metadata};
+use omnia_wasi_messaging::{Endpoint, Error, Handler, Message, MessagingClient, Metadata};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
-use rdkafka::message::ToBytes;
-use rdkafka::producer::{BaseRecord, ThreadedProducer};
+use rdkafka::message::{Header, OwnedHeaders, ToBytes};
+use rdkafka::producer::BaseRecord;
 
-use crate::{DeliveryContext, consume};
+use crate::{KafkaProducer, consume};
 
 // One retry, long enough for a full queue to drain a slot.
 const QUEUE_RETRY: Duration = Duration::from_millis(20);
@@ -65,14 +65,11 @@ impl Endpoint for crate::Client {
             };
             let metadata = message.metadata.unwrap_or_default();
             let key = metadata.get("key").map(String::as_str);
-            let partition = explicit_partition(&metadata)
-                .or_else(|| key.map(|key| client.inner.partitioner.partition(key.as_bytes())));
 
             let id = client.inner.shared.next_send_id();
-            let mut record = BaseRecord::with_opaque_to(&topic, id.get()).payload(&payload);
-            if let Some(partition) = partition {
-                record = record.partition(partition);
-            }
+            let record = BaseRecord::with_opaque_to(&topic, id.get())
+                .payload(&payload)
+                .headers(headers(&metadata));
             // `.key()` changes the record's type, so each arm enqueues its own
             let queued = match key {
                 Some(key) => enqueue(&client.inner.producer, record.key(key)).await,
@@ -91,21 +88,28 @@ impl Endpoint for crate::Client {
     fn request(
         &self, _topic: String, _message: Message, _timeout: Option<Duration>,
     ) -> FutureResult<Message> {
-        async { Err(anyhow!("request-reply is not supported by the Kafka backend")) }.boxed()
+        let unsupported =
+            Error::Unsupported("the Kafka backend serves no request-reply".to_owned());
+        async move { Err(unsupported.into()) }.boxed()
     }
 }
 
-fn explicit_partition(metadata: &Metadata) -> Option<i32> {
-    metadata
-        .get("partition")
-        .and_then(|value| value.parse().ok())
-        .filter(|partition| *partition >= 0)
+// Every entry but `key`, which is the record's key.
+fn headers(metadata: &Metadata) -> OwnedHeaders {
+    let mut headers = OwnedHeaders::new_with_capacity(metadata.len());
+    for (name, value) in metadata.iter().filter(|(name, _)| name.as_str() != "key") {
+        headers = headers.insert(Header {
+            key: name,
+            value: Some(value),
+        });
+    }
+    headers
 }
 
 // A full queue hands the record back with the error, so the retry sends the
 // very same one.
 async fn enqueue<K, P>(
-    producer: &ThreadedProducer<DeliveryContext>, record: BaseRecord<'_, K, P, usize>,
+    producer: &KafkaProducer, record: BaseRecord<'_, K, P, usize>,
 ) -> Result<(), KafkaError>
 where
     K: ToBytes + Sync + ?Sized,

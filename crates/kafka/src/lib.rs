@@ -60,11 +60,11 @@ impl Connect for Client {
             .set("message.timeout.ms", MESSAGE_TIMEOUT)
             .create_with_context(DeliveryContext {
                 shared: Arc::clone(&shared),
+                partitioner: Partitioner::new(options.partitioner),
             })
             .context("issue creating producer")?;
 
         let topic_prefix = options.topic_prefix.unwrap_or_default();
-        let partitioner = Partitioner::new(options.partition_count, options.partitioner);
         let registry = options.registry.map(Registry::new).transpose()?;
 
         let consumer = if let Some((topics, group)) = subscription {
@@ -97,7 +97,6 @@ impl Connect for Client {
             inner: Arc::new(Inner {
                 producer,
                 topic_prefix,
-                partitioner,
                 registry,
                 shared,
                 consumer,
@@ -110,9 +109,8 @@ impl Connect for Client {
 // Fields drop in order: the producer flushes first, so a delivery report can
 // still store an offset before the consumer's close commits what is stored.
 struct Inner {
-    producer: ThreadedProducer<DeliveryContext>,
+    producer: KafkaProducer,
     topic_prefix: String,
-    partitioner: Partitioner,
     registry: Option<Registry>,
     shared: Arc<Shared>,
     consumer: Option<Arc<KafkaConsumer>>,
@@ -145,10 +143,7 @@ pub struct ConnectOptions {
     /// SASL password.
     #[env(from = "KAFKA_PASSWORD")]
     pub password: Option<String>,
-    /// Partition count for custom partitioner.
-    #[env(from = "KAFKA_PARTITION_COUNT", default = "12")]
-    pub partition_count: i32,
-    /// Key-to-partition scheme when a send has no `metadata["partition"]`.
+    /// Key-to-partition scheme, placing each keyed message by its topic's partition count.
     #[env(from = "KAFKA_PARTITIONER", default = "kafkajs", with = partitioner)]
     pub partitioner: PartitionerScheme,
     /// How often processed offsets are committed, in milliseconds.
@@ -173,7 +168,6 @@ impl Debug for ConnectOptions {
             .field("brokers", &self.brokers)
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
-            .field("partition_count", &self.partition_count)
             .field("partitioner", &self.partitioner)
             .field("commit_interval_ms", &self.commit_interval_ms)
             .field("topic_prefix", &self.topic_prefix)
@@ -269,13 +263,16 @@ impl From<&ConnectOptions> for ClientConfig {
     }
 }
 
+type KafkaProducer = ThreadedProducer<DeliveryContext, Partitioner>;
+
 struct DeliveryContext {
     shared: Arc<Shared>,
+    partitioner: Partitioner,
 }
 
 impl ClientContext for DeliveryContext {}
 
-impl ProducerContext for DeliveryContext {
+impl ProducerContext<Partitioner> for DeliveryContext {
     type DeliveryOpaque = usize;
 
     fn delivery(
@@ -294,6 +291,10 @@ impl ProducerContext for DeliveryContext {
             }
         }
         self.shared.note_delivered(delivery_opaque);
+    }
+
+    fn get_custom_partitioner(&self) -> Option<&Partitioner> {
+        Some(&self.partitioner)
     }
 }
 

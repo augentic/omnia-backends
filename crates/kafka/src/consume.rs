@@ -400,9 +400,8 @@ impl Delivery {
     }
 }
 
-// The partition the record was read from travels as `source-partition`:
-// `partition` is a send's destination, and a guest forwarding a record's
-// metadata must not pin its output to where the record came from.
+// The record's own entries replace any header of the same name, such as an
+// `offset` a guest forwarded from the record it was handling.
 pub fn message(record: &OwnedMessage, topic: &str, payload: Vec<u8>) -> Message {
     let mut metadata = Metadata::new();
     if let Some(headers) = record.headers() {

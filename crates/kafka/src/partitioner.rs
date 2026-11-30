@@ -1,39 +1,50 @@
+use rand::random_range;
+
 // Keyed sends land on the partitions the other publishers on the cluster use.
 // `KafkaJs` reproduces KafkaJS's murmur2, which runs on JS Numbers — f64
 // arithmetic with 32-bit bitwise operators — rather than librdkafka's.
 // `Java` is Kafka's `Utils.murmur2`, wrapping 32-bit integers throughout.
 #[derive(Clone, Copy)]
 pub struct Partitioner {
-    count: i32,
     scheme: PartitionerScheme,
 }
 
 impl Partitioner {
     #[must_use]
-    pub const fn new(count: i32, scheme: PartitionerScheme) -> Self {
-        Self { count, scheme }
-    }
-
-    #[must_use]
-    pub fn partition(self, key: &[u8]) -> i32 {
-        match self.scheme {
-            PartitionerScheme::KafkaJs => self.kafkajs(key),
-            PartitionerScheme::Java => self.java(key),
-        }
-    }
-
-    // kafkajs/src/producer/partitioners/default/partitioner.js (v1.15.0)
-    fn kafkajs(self, key: &[u8]) -> i32 {
-        to_positive(murmur2(key)) % self.count
-    }
-
-    // Kafka's `DefaultPartitioner`: `Utils.toPositive(murmur2(key)) % count`
-    fn java(self, key: &[u8]) -> i32 {
-        (java_murmur2(key) & i32::MAX) % self.count
+    pub const fn new(scheme: PartitionerScheme) -> Self {
+        Self { scheme }
     }
 }
 
-/// Key-to-partition scheme for sends that do not set `metadata["partition"]`.
+// librdkafka calls this with the topic's partition count, never 0. A message
+// without a key reaches it only if `sticky.partitioning.linger.ms` is 0, which
+// the backend never sets.
+impl rdkafka::producer::Partitioner for Partitioner {
+    fn partition(
+        &self, _topic: &str, key: Option<&[u8]>, partition_cnt: i32,
+        _is_partition_available: impl Fn(i32) -> bool,
+    ) -> i32 {
+        let Some(key) = key else {
+            return random_range(0..partition_cnt);
+        };
+        match self.scheme {
+            PartitionerScheme::KafkaJs => kafkajs(key, partition_cnt),
+            PartitionerScheme::Java => java(key, partition_cnt),
+        }
+    }
+}
+
+// kafkajs/src/producer/partitioners/default/partitioner.js (v1.15.0)
+fn kafkajs(key: &[u8], count: i32) -> i32 {
+    to_positive(murmur2(key)) % count
+}
+
+// Kafka's `DefaultPartitioner`: `Utils.toPositive(murmur2(key)) % count`
+fn java(key: &[u8], count: i32) -> i32 {
+    (java_murmur2(key) & i32::MAX) % count
+}
+
+/// Key-to-partition scheme, placing each keyed message by its topic's partition count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PartitionerScheme {
     /// `KafkaJS` murmur2, matching the Node and .NET producers.

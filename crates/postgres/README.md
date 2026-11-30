@@ -32,8 +32,9 @@ call, so session state such as a temporary table does not outlive the call.
 
 - A query's rows are read as they arrive. Once they pass the host's result
   limit, the backend stops reading, cancels the statement on the server, and
-  fails the query with `invalid`. A transaction the query ran in rolls back,
-  as after any failed statement.
+  fails the query with `invalid`. A row the backend cannot convert stops it
+  the same way, failing with `unsupported`. A transaction the query ran in
+  rolls back, as after any failed statement.
 - A statement whose call is dropped keeps running on the server until it
   ends. Postgres's `statement_timeout` bounds it, set on the role
   (`ALTER ROLE app SET statement_timeout = '30s'`) or in `POSTGRES_URL`
@@ -102,10 +103,12 @@ let client = Client::connect_with(options).await?;
 [`tests/live.rs`](tests/live.rs) runs against a real database.
 
 - `sql_sql_db` runs the `omnia_test::contract::sql` rows from a real guest.
-- `sql_oversized` runs a guest whose query, inside a transaction, passes a
-  4,096-byte result limit before a row that sleeps a minute. It checks that the
-  query fails `invalid` and the transaction rolls back within 15 seconds. A
-  failed run leaves the query on the server until its minute is up.
+- `sql_oversized` runs a guest with two queries, each inside a transaction and
+  ending in a row that sleeps a minute. One passes a 4,096-byte result limit
+  and fails `invalid`. The other selects a column the backend does not map
+  and fails `unsupported`. It checks that each transaction rolls back, all
+  within 15 seconds. A failed run leaves a query on the server until its
+  minute is up.
 - `mismatched_types` binds a value to a parameter of another type and reads
   that value back.
 - `empty_select` reads the column names of a query that selects no rows.

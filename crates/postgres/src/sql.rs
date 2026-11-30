@@ -101,10 +101,10 @@ struct PostgresConnection {
 }
 
 impl PostgresConnection {
-    // Past `limits`, the statement is cancelled, so a rollback on the session
-    // does not wait behind the rest of its result. The stream is dropped
-    // first, since the server acts on a cancel only once its pending write
-    // completes.
+    // A statement whose rows stop being read, past `limits` or at a row that
+    // does not convert, is cancelled, so a rollback on the session does not
+    // wait behind the rest of its result. The stream is dropped first, since
+    // the server acts on a cancel only once its pending write completes.
     fn fetch(
         &self, sql: String, params: Vec<Value>, limits: Option<Limits>,
     ) -> FutureResult<ResultSet> {
@@ -124,21 +124,30 @@ impl PostgresConnection {
 
             let mut rows = Vec::new();
             let mut size = 0_u64;
-            while let Some(row) = stream.try_next().await.map_err(failed)? {
-                let row = into_wasi_row(&row)?;
+            let stopped = loop {
+                let Some(row) = stream.try_next().await.map_err(failed)? else {
+                    break None;
+                };
+                let row = match into_wasi_row(&row) {
+                    Ok(row) => row,
+                    Err(err) => break Some(err),
+                };
                 size = size.saturating_add(row.byte_size());
                 if let Some(limits) = limits
                     && size > limits.max_bytes
                 {
-                    drop(stream);
-                    tls.cancel(&session.cancel_token()).await;
                     let message = format!(
                         "the result passes its backend's limit of {} bytes",
                         limits.max_bytes
                     );
-                    return Err(Error::Invalid(message).into());
+                    break Some(Error::Invalid(message).into());
                 }
                 rows.push(row);
+            };
+            if let Some(err) = stopped {
+                drop(stream);
+                tls.cancel(&session.cancel_token()).await;
+                return Err(err);
             }
             drop(session);
 

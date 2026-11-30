@@ -76,8 +76,9 @@ async fn sql_sql_db() -> Result<()> {
     Ok(())
 }
 
-// The guest's row 201 sleeps a minute, so a backend that reads past the limit,
-// or a rollback behind a statement nothing cancelled, outlasts the bound.
+// Each of the guest's queries ends in a row that sleeps a minute, so a backend
+// that reads past the limit, or a rollback behind a statement nothing
+// cancelled, outlasts the bound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live: needs a reachable Postgres (POSTGRES_URL); run with --run-ignored"]
 async fn sql_oversized() -> Result<()> {

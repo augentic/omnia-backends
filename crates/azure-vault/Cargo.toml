@@ -27,12 +27,15 @@ azure_identity.workspace = true
 azure_security_keyvault_secrets.workspace = true
 base64ct.workspace = true
 futures.workspace = true
-http.workspace = true
 omnia.workspace = true
 omnia-wasi-vault.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 
 # The suites under `tests/` are separate crates; they need tokio's test
 # runtime, which the library dependencies do not enable.
 [dev-dependencies]
+omnia-test = { workspace = true, features = ["host"] }
+test-programs.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

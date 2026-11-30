@@ -3714,9 +3714,11 @@ dependencies = [
  "azure_security_keyvault_secrets",
  "base64ct",
  "futures",
- "http",
  "omnia",
+ "omnia-test",
  "omnia-wasi-vault",
+ "sha2 0.11.2",
+ "test-programs",
  "tokio",
  "tracing",
 ]

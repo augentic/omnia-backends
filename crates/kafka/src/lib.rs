@@ -9,7 +9,6 @@ mod tracker;
 use std::borrow::Cow;
 use std::fmt::{self, Debug};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -24,7 +23,7 @@ use crate::consume::{KafkaConsumer, KafkaContext, Shared};
 use crate::partitioner::Partitioner;
 use crate::registry::Registry;
 
-// How long a produce retries before failing and releasing any offset waiting on it.
+// How long a produce retries before it fails delivery.
 const MESSAGE_TIMEOUT: &str = "120000";
 // How long shutdown waits for queued produces to reach the broker.
 const PRODUCER_FLUSH: Duration = Duration::from_secs(10);
@@ -100,7 +99,6 @@ impl Connect for Client {
                 registry,
                 shared,
                 consumer,
-                consuming: AtomicBool::new(false),
             }),
         })
     }
@@ -114,7 +112,6 @@ struct Inner {
     registry: Option<Registry>,
     shared: Arc<Shared>,
     consumer: Option<Arc<KafkaConsumer>>,
-    consuming: AtomicBool,
 }
 
 impl Drop for Inner {
@@ -279,18 +276,24 @@ impl ProducerContext<Partitioner> for DeliveryContext {
         &self, delivery_result: &DeliveryResult<'_>, delivery_opaque: Self::DeliveryOpaque,
     ) {
         match delivery_result {
-            Ok(message) => tracing::debug!(
-                "sent message {key} in offset {offset} of partition {partition}",
-                key = record_key(message),
-                offset = message.offset(),
-                partition = message.partition()
-            ),
+            Ok(message) => {
+                tracing::debug!(
+                    "sent message {key} in offset {offset} of partition {partition}",
+                    key = record_key(message),
+                    offset = message.offset(),
+                    partition = message.partition()
+                );
+                self.shared.note_delivered(delivery_opaque);
+            }
             Err((error, message)) => {
-                tracing::error!("failed to deliver message {}: {error}", record_key(message));
+                let key = record_key(message);
+                tracing::error!("failed to deliver message {key}: {error}");
                 tracing::info!(monotonic_counter.delivery_failures = 1, topic = message.topic());
+                let failure =
+                    format!("message {key} to {} failed delivery: {error}", message.topic());
+                self.shared.note_failed(delivery_opaque, failure);
             }
         }
-        self.shared.note_delivered(delivery_opaque);
     }
 
     fn get_custom_partitioner(&self) -> Option<&Partitioner> {

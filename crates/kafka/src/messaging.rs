@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow};
@@ -23,9 +22,8 @@ impl MessagingClient for crate::Client {
 }
 
 impl Endpoint for crate::Client {
-    // A client consumes once: the loop ends at the handler's stop or with a
-    // record it could not deliver, and the next process replays from the
-    // committed offset.
+    // A client consumes once: the loop ends at the handler's stop or at a
+    // failure, and the next process replays from the committed offset.
     fn consume(&self, handler: Arc<dyn Handler>) -> FutureResult<()> {
         let client = self.clone();
 
@@ -33,7 +31,7 @@ impl Endpoint for crate::Client {
             let Some(consumer) = &client.inner.consumer else {
                 return Err(anyhow!("no topics to consume: the client has no consumer"));
             };
-            if client.inner.consuming.swap(true, Ordering::AcqRel) {
+            if !client.inner.shared.start_consuming() {
                 return Err(anyhow!("already consuming"));
             }
             let shared = Arc::clone(&client.inner.shared);

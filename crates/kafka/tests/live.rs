@@ -2,15 +2,17 @@
 //! contract: `MessagingClient` for the client, `Endpoint::send` to
 //! produce, and `Endpoint::consume` with the test playing the host's `Handler`.
 //! A raw `rdkafka` consumer observes landed partitions, headers, wire bytes,
-//! and the group's committed offsets.
+//! and the group's committed offsets, and a tracing layer the backend's
+//! counters.
 //!
 //! `#[ignore]`d so it never touches the network in CI. Run against a reachable
 //! broker (`KAFKA_BROKERS`, plus `KAFKA_REGISTRY_URL` for the registry
 //! tests): `cargo nextest run -p omnia-kafka --run-ignored all`.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
@@ -28,6 +30,7 @@ use schema_registry_client::rest::models::Schema;
 use schema_registry_client::rest::schema_registry_client::{Client as _, SchemaRegistryClient};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 const RECV_TIMEOUT: Duration = Duration::from_mins(1);
 
@@ -64,13 +67,16 @@ fn raw_config() -> ClientConfig {
 }
 
 async fn create_topic(topic: &str, partitions: i32) -> Result<()> {
+    create_topic_with(topic, partitions, &[]).await
+}
+
+async fn create_topic_with(topic: &str, partitions: i32, config: &[(&str, &str)]) -> Result<()> {
     let admin: AdminClient<DefaultClientContext> =
         raw_config().create().context("creating admin client")?;
+    let mut new_topic = NewTopic::new(topic, partitions, TopicReplication::Fixed(1));
+    new_topic.config = config.to_vec();
     let results = admin
-        .create_topics(
-            &[NewTopic::new(topic, partitions, TopicReplication::Fixed(1))],
-            &AdminOptions::new(),
-        )
+        .create_topics(&[new_topic], &AdminOptions::new())
         .await
         .context("create_topics request")?;
     for result in results {
@@ -757,6 +763,116 @@ async fn stop() -> Result<()> {
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(group_offset(&group, &topic)?, Some(1), "shutdown keeps the stored offset");
     Ok(())
+}
+
+// The output topic takes no message over 1 KiB, a limit the client does not
+// share, so the 4 KiB send is queued and the broker refuses it. A record is
+// committed first: a group with no committed offset starts at the end of the
+// partition, so the second backend would otherwise skip the record whatever
+// the first did with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Kafka broker (KAFKA_BROKERS); run with --run-ignored"]
+async fn delivery_failed() -> Result<()> {
+    let captured = Captured::install();
+    let topic = unique("omnia.live.delivery");
+    create_topic(&topic, 1).await?;
+    let output = unique("omnia.live.delivery-output");
+    create_topic_with(&output, 1, &[("max.message.bytes", "1024")]).await?;
+    let group = unique("omnia-live-delivery");
+    let consumer = ConsumerOptions {
+        topics: vec![topic.clone()],
+        group_id: Some(group.clone()),
+    };
+
+    let backend =
+        Client::connect_with(options(PartitionerScheme::KafkaJs, Some(consumer.clone()), None))
+            .await?;
+    let client: Arc<dyn Endpoint> = MessagingClient::endpoint(&backend).await?;
+    let mut consuming = Consuming::start(&client, UNBOUNDED).await;
+
+    client.send(topic.clone(), keyed_message("d0", &[("key", "d")])).await?;
+    consuming.next().await?.complete(Ok(()));
+    wait_offset(&group, &topic, 1).await?;
+
+    client.send(topic.clone(), keyed_message("d1", &[("key", "d")])).await?;
+    let record = consuming.next().await?;
+    assert_eq!(record.offset(), 1);
+    client.send(output.clone(), Message::new(vec![b'x'; 4096])).await?;
+    record.complete(Ok(()));
+    let ended = tokio::time::timeout(RECV_TIMEOUT, &mut consuming.task)
+        .await
+        .context("timed out waiting for the consumer to end")?
+        .context("the consume task joins")?;
+    let error = ended.expect_err("a message that fails delivery ends the consumer");
+    let error = format!("{error:#}");
+    assert!(error.contains(&format!("to {output} failed delivery")), "unexpected error: {error}");
+    let topic_field = format!("topic={output:?}");
+    let lines = captured.lines();
+    assert!(
+        lines.iter().any(|line| {
+            line.contains("monotonic_counter.delivery_failures=1") && line.contains(&topic_field)
+        }),
+        "delivery_failures is not counted: {lines:?}"
+    );
+
+    drop(client);
+    drop(backend);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(group_offset(&group, &topic)?, Some(1), "the record is not committed");
+
+    let backend =
+        Client::connect_with(options(PartitionerScheme::KafkaJs, Some(consumer), None)).await?;
+    let client: Arc<dyn Endpoint> = MessagingClient::endpoint(&backend).await?;
+    let mut consuming = Consuming::start(&client, UNBOUNDED).await;
+    let received = consuming.next().await?;
+    assert_eq!(received.offset(), 1, "the record is delivered again");
+    assert_eq!(received.payload(), b"d1");
+    received.complete(Ok(()));
+    wait_offset(&group, &topic, 2).await?;
+    Ok(())
+}
+
+// The backend's own events, each flattened to `name=value ` text. Installing
+// it takes the process's subscriber, which nextest grants by running each
+// test in a process of its own. It is global because the producer reports
+// deliveries on a thread of its own.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<String>>>);
+
+impl Captured {
+    fn install() -> Self {
+        let captured = Self::default();
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::registry().with(captured.clone()),
+        )
+        .expect("this test owns the process's subscriber");
+        captured
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.0.lock().expect("captured lock").clone()
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Captured {
+    fn on_event(
+        &self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if !event.metadata().target().starts_with("omnia_kafka") {
+            return;
+        }
+        let mut text = String::new();
+        event.record(&mut Flatten(&mut text));
+        self.0.lock().expect("captured lock").push(text);
+    }
+}
+
+struct Flatten<'a>(&'a mut String);
+
+impl tracing::field::Visit for Flatten<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let _ = write!(self.0, "{}={value:?} ", field.name());
+    }
 }
 
 // A record is validated against the schema its header names, not the

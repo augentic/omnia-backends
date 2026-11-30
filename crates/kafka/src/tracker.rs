@@ -17,7 +17,7 @@ pub struct Ticket(u64);
 #[derive(Default)]
 pub struct Tracker {
     topics: BTreeMap<String, BTreeMap<i32, Partition>>,
-    // every send numbered below this has a delivery report
+    // every send numbered below this was delivered or holds no record back
     delivered: usize,
     out_of_order: BTreeSet<usize>,
     tickets: u64,
@@ -63,9 +63,9 @@ impl Tracker {
         state.resolve(delivered).map(|offset| (topic.to_owned(), partition, offset))
     }
 
-    // A delivery report, including a send that never left the queue: skipping
-    // a number would leave `delivered` stuck below it. Only a report that
-    // moves the watermark can resolve a record.
+    // A send that holds no record back any longer, such as one delivered or
+    // one never queued: skipping a number would leave `delivered` stuck below
+    // it. Only a report that moves the watermark can resolve a record.
     pub fn note_delivered(&mut self, id: usize) -> Vec<Stored> {
         if id < self.delivered {
             return Vec::new();

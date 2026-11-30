@@ -452,14 +452,18 @@ until the gap before them closes.
 **The tracker.** Every `send` takes a number from one counter. When a
 guest returns `Ok` or rejects its record, the record is marked done with
 the counter's current value. The record is resolved once every send
-numbered below that value has a delivery report. The **resolved offset**
+numbered below that value is delivered. The **resolved offset**
 of a partition is the highest offset with every record before it
 resolved, and it is the only offset stored. A record is registered with
 the tracker when it is pulled, before it joins its lane, so a later offset
 can never resolve past it.
 
-A send that librdkafka refuses to queue reports itself to the tracker, and
-so does a send that is never delivered, so neither stalls the counter.
+A send that librdkafka refuses to queue reports itself to the tracker, so
+it does not stall the counter. A send that fails delivery while the
+consumer runs is never reported. No record done after it was numbered
+resolves, and the consumer ends for the restart to replay them
+(condition 4). With no consumer running, nothing waits on a failed send,
+and it is reported like a delivered one.
 
 **Rebalance.** When partitions are revoked, the tracker forgets them. A
 record of a revoked partition still waiting its turn is skipped, and the
@@ -479,7 +483,10 @@ completes records out of order, publishes before completing one, and reads
 the group's committed offset. It then releases one record and checks that
 `consume` ends with the commit stopped before it. The live test `reject`
 checks that a rejected record is committed past while the consumer keeps
-running.
+running. The live test `delivery_failed` has the broker refuse a message
+sent while a record is handled. It checks that `consume` ends with the
+commit stopped before that record, and that a fresh consumer in the group
+receives it again.
 
 ## Error conditions
 
@@ -527,12 +534,14 @@ partition).**
   that publish, and the handler catches the rejection and calls `next()`.
 - **Java:** the default production handler fails Streams, which restarts.
 
-**4. A queued send is never delivered (no broker acknowledgement within
-120 s).**
+**4. A queued send is never delivered (the broker refuses it, or does not
+acknowledge it within 120 s).**
 
 - **Backend:** logged at `error` with the key and counted as
-  `delivery_failures`. The send is treated as delivered, so the input
-  record is still committed and the output is lost (change 8).
+  `delivery_failures`. While the consumer runs, the record that sent it is
+  not committed, and the consumer ends with the send's error (change 8).
+  Restart, and the record is replayed, so its handler sends the message
+  again. A send made outside a handler ends the consumer the same way.
 - **Node:** a failed batch goes back on the queue and is retried until it
   is delivered or dropped from a full queue. A handler awaiting the publish
   does not call `next()` until then.
@@ -652,7 +661,7 @@ tracing::info!(monotonic_counter.discarded_messages = 1, topic = %topic, reason 
 | `processing_errors`  | `omnia`       | `service`, `topic`, `error`   | every `Err` from `handle`                                          | 2          |
 | `discarded_messages` | `omnia-kafka` | `topic`, `reason`             | a record dropped without running a guest, or rejected by the guest | 2, 8, 9    |
 | `publish_refused`    | `omnia-kafka` | `topic`, `reason`             | a send that returned `Err` to the guest                            | 3, 11, 12  |
-| `delivery_failures`  | `omnia-kafka` | `topic`                       | a queued send never delivered within 120 s                         | 4          |
+| `delivery_failures`  | `omnia-kafka` | `topic`                       | a queued send the broker refused, or did not acknowledge in 120 s  | 4          |
 
 `reason` values:
 
@@ -691,8 +700,9 @@ At `error`:
 | `record {topic}[{partition}]@{offset} dropped`  | `omnia-kafka`      | 8, 9      | once per record: reason, schema id, errors |
 | `send to {topic} not encoded`                   | `omnia-kafka`      | 12        | schema id, errors                         |
 
-A consumer that ends (conditions 2, 5 and 7) ends the process with its
+A consumer that ends (conditions 2, 4, 5 and 7) ends the process with its
 error on stderr: `record {topic}[{partition}]@{offset} failed; ending the
+consumer`, `message {key} to {topic} failed delivery: …; ending the
 consumer`, or `fatal kafka consumer error: …`.
 
 At `warn`: an unframed payload, once per topic (condition 6); a topic with
@@ -722,6 +732,9 @@ author should know:
   arrives once the registry answers.
 - **A record can be delivered twice** after a restart or rebalance.
   `trip-update` already discards a position older than the one it holds.
+- **A message that fails delivery replays the record that sent it.** The
+  handler runs again and sends every message again, so a reader can see
+  the ones that did arrive twice.
 - **The handler's return is the completion.** Work spawned and not awaited
   before returning is abandoned. Await every send before returning.
 
@@ -751,8 +764,9 @@ topic rather than infer from these numbers.
   format; the single-flight schema cache.
 - **`omnia-kafka` live tests** (`#[ignore]`d, recipe in the crate README):
   `keyed_sends`, `headers`, `registry_wire_format`, `registry_unframed`,
-  `registry_id_mismatch`, `registry_outage`, `at_least_once`, `reject`
-  and `stop`, with the test playing the host's `Handler`.
+  `registry_id_mismatch`, `registry_outage`, `at_least_once`, `reject`,
+  `stop` and `delivery_failed`, with the test playing the host's
+  `Handler`.
 - **End to end.** The `runtime` example running `trip-update` over a
   `KafkaMirror` replay, by hand: no pool errors, no out-of-order
   overwrites, committed offsets advancing.

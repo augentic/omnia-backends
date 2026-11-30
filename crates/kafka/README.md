@@ -50,7 +50,7 @@ Delivery is at-least-once. A record's offset is eligible to commit once the gues
 
 ### Producing
 
-`send` returns once librdkafka has queued the message; an `Err` means nothing was sent, and is counted as `publish_refused` with a `reason`. Delivery happens in the background with librdkafka's retries, up to 120 s; a message that cannot be delivered in that time is logged with its key and counted, and the record that produced it is still committed. A message with no `metadata["key"]` is sent with a null key. Every other metadata entry is sent as a header of the same name, so the message's content type travels as `content-type`. `request` fails with `unsupported`.
+`send` returns once librdkafka has queued the message; an `Err` means nothing was sent, and is counted as `publish_refused` with a `reason`. Delivery happens in the background with librdkafka's retries, up to 120 s. A message the broker refuses, or does not acknowledge in that time, is logged with its key and counted as `delivery_failures`. While a consumer is running, the record that produced it is left uncommitted and the consumer ends, so a restart replays from the committed offset and the guest sends the message again. A message sent outside a handler while the consumer runs ends it the same way. A message with no `metadata["key"]` is sent with a null key. Every other metadata entry is sent as a header of the same name, so the message's content type travels as `content-type`. `request` fails with `unsupported`.
 
 With a registry configured, the first send to a topic looks up the latest schema under `<topic>-value` and keeps the answer for the life of the process, so a new schema version is picked up on restart. A topic with no subject (404) sends unframed, with one `warn`. Otherwise the payload is validated and framed, or refused:
 
@@ -67,7 +67,7 @@ A guest that passes the error up fails its record: a release ends the consumer, 
 
 A record the guest rejects, as one no redelivery can handle, is committed past and counted as `discarded_messages` with `reason` `rejected`. The host has already logged it.
 
-Any other record the guest does not handle ends the consumer, and the process exits non-zero for the orchestrator to restart. That is a record the guest released, one whose handler trapped or timed out, or one the host could not load or instantiate a guest for. The record's offset was never stored, so the restart redelivers it, and everything after it, from the committed offset; a record that fails this way every time blocks its partition until the guest is fixed. A framed record whose schema cannot be fetched (above) ends the consumer the same way, as does a fatal consumer error (librdkafka has given up on the consumer). Transient errors are logged and retried by librdkafka.
+Any other record the guest does not handle ends the consumer, and the process exits non-zero for the orchestrator to restart. That is a record the guest released, one whose handler trapped or timed out, or one the host could not load or instantiate a guest for. The record's offset was never stored, so the restart redelivers it, and everything after it, from the committed offset; a record that fails this way every time blocks its partition until the guest is fixed. A framed record whose schema cannot be fetched (above) ends the consumer the same way. So does a message that fails delivery while the consumer runs (see [Producing](#producing)): the record that sent it is never committed. A fatal consumer error (librdkafka has given up on the consumer) ends the consumer too. Transient errors are logged and retried by librdkafka.
 
 When the host stops, the consumer pulls no more records and hands the guest none it has not already handed over. It waits for the records the guest holds, then returns. A record it pulled but did not hand over was never done, so the restart redelivers it, and everything after it, from the committed offset. On shutdown the producer is flushed for up to 10 s and the consumer commits what it has stored.
 
@@ -77,7 +77,7 @@ When the host stops, the consumer pulls no more records and hands the guest none
 |---------|------------|--------|
 | `discarded_messages` | `topic`, `reason` | A record dropped without running a guest, or one the guest rejected (`reason` `rejected`) |
 | `publish_refused` | `topic`, `reason` | A send that returned `Err` to the guest |
-| `delivery_failures` | `topic` | Queued message not delivered within 120 s; the log line carries the key |
+| `delivery_failures` | `topic` | Queued message the broker refused, or did not acknowledge within 120 s; it ends a running consumer, and the log line carries the key |
 
 ### Gauges
 
@@ -143,6 +143,10 @@ that waited.
 correlation id and a `partition` entry, then checks that the record
 carries all three as headers and no `key` header, lands where its key puts
 it, and reaches the handler with all three.
+`delivery_failed` sends a message larger than its output topic takes while
+handling a record, then checks that the consumer ends with an error, that
+`delivery_failures` is counted, and that the commit stays before the
+record, which a backend in the same group receives again.
 The tests are `#[ignore]`d so they never run in CI; run them explicitly:
 
 ```bash

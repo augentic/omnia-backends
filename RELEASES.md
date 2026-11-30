@@ -73,6 +73,18 @@ Pairs with omnia 0.39.x.
     it, at most one keeps that name;
   - a newly named group starts at the end of each partition, so it skips
     the records already waiting.
+- `omnia-kafka` places a keyed message by its topic's partition count, as
+  KafkaJS 1.x and Kafka's Java client do. It took every topic to have
+  `KAFKA_PARTITION_COUNT` partitions, 12 by default, so on a topic with
+  fewer it refused or silently lost some keyed messages
+  ([#206](https://github.com/augentic/omnia-backends/issues/206)):
+  - on a topic whose count differed from `KAFKA_PARTITION_COUNT`, keys
+    move, so a reader may see a key's records out of order around the
+    upgrade;
+  - `KAFKA_PARTITION_COUNT` and `ConnectOptions::partition_count` are
+    removed;
+  - a `partition` metadata entry no longer chooses the partition, and
+    travels as a header like any other entry.
 - `omnia-nats` refuses a `NATS_ADDR` that carries a user name or password,
   which async-nats never sent. Sign in with `NATS_JWT` and `NATS_SEED`
   ([#216](https://github.com/augentic/omnia-backends/issues/216)).
@@ -142,6 +154,10 @@ Pairs with omnia 0.39.x.
   Key Vault refused one in a locker of 29 or more characters, and every name
   in a locker of 91 or more
   ([#205](https://github.com/augentic/omnia-backends/issues/205)).
+- `omnia-kafka` sends a message's content type and metadata as record
+  headers, where it dropped them, so they reach the guest that receives it.
+  It fails `request` with `unsupported`, where the guest saw `other`
+  ([#206](https://github.com/augentic/omnia-backends/issues/206)).
 
 ### Security
 

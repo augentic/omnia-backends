@@ -1,8 +1,8 @@
 //! Live tests for the Kafka backend, driven through the `omnia:messaging`
 //! contract: `MessagingClient` for the client, `Endpoint::send` to
 //! produce, and `Endpoint::consume` with the test playing the host's `Handler`.
-//! A raw `rdkafka` consumer observes landed partitions, wire bytes, and the
-//! group's committed offsets.
+//! A raw `rdkafka` consumer observes landed partitions, headers, wire bytes,
+//! and the group's committed offsets.
 //!
 //! `#[ignore]`d so it never touches the network in CI. Run against a reachable
 //! broker (`KAFKA_BROKERS`, plus `KAFKA_REGISTRY_URL` for the registry
@@ -34,8 +34,8 @@ const RECV_TIMEOUT: Duration = Duration::from_mins(1);
 // A handler bound past the backend's own, which then holds alone.
 const UNBOUNDED: NonZeroUsize = NonZeroUsize::MAX;
 
-// A produce case: payload, message metadata, and the expected partition.
-type Case = (&'static str, Vec<(&'static str, &'static str)>, i32);
+// A key and the partition it should land on.
+type Case = (&'static str, i32);
 
 fn brokers() -> String {
     std::env::var("KAFKA_BROKERS").expect("KAFKA_BROKERS must be set for live tests")
@@ -91,7 +91,7 @@ fn observer(topic: &str) -> Result<StreamConsumer> {
 }
 
 fn options(
-    partition_count: i32, partitioner: PartitionerScheme, consumer: Option<ConsumerOptions>,
+    partitioner: PartitionerScheme, consumer: Option<ConsumerOptions>,
     registry: Option<RegistryOptions>,
 ) -> ConnectOptions {
     ConnectOptions {
@@ -99,7 +99,6 @@ fn options(
         brokers: brokers(),
         username: std::env::var("KAFKA_USERNAME").ok(),
         password: std::env::var("KAFKA_PASSWORD").ok(),
-        partition_count,
         partitioner,
         commit_interval_ms: 200,
         topic_prefix: None,
@@ -227,39 +226,31 @@ impl Consuming {
     }
 }
 
-// Keys and expected partitions come from the `KafkaJS` murmur2 vectors pinned
-// in `partitioner.rs` (partition count 12); the broker landing them there
-// proves `send` routes through the custom partitioner, not librdkafka's.
+// Each key lands where the scheme's own producer puts it on a topic of that
+// many partitions: KafkaJS 1.x for `kafkajs`, Kafka's Java client for `java`.
+// The expected partitions come from each producer's hash, run outside the crate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live: needs a reachable Kafka broker (KAFKA_BROKERS); run with --run-ignored"]
 async fn keyed_sends() -> Result<()> {
-    let kafkajs = vec![
-        ("kafkajs-vector-a", vec![("key", "1039-36302-36840-2-9f138052")], 7),
-        ("kafkajs-vector-b", vec![("key", "1182-07205-22440-2-0ad4507d")], 3),
-        ("kafkajs-vector-c", vec![("key", "599999")], 6),
-        // Explicit partition metadata overrides the keyed partitioner.
-        ("explicit-override", vec![("key", "599999"), ("partition", "9")], 9),
-    ];
-    let java = vec![
-        ("java-vector-a", vec![("key", "1039-36302-36840-2-9f138052")], 4),
-        ("java-vector-b", vec![("key", "1182-07205-22440-2-0ad4507d")], 9),
-        ("java-vector-c", vec![("key", "599999")], 3),
-        ("explicit-override", vec![("key", "599999"), ("partition", "9")], 9),
-    ];
-    assert_keyed_sends(PartitionerScheme::KafkaJs, kafkajs).await?;
-    assert_keyed_sends(PartitionerScheme::Java, java).await?;
+    let [a, b, c] = ["1039-36302-36840-2-9f138052", "1182-07205-22440-2-0ad4507d", "599999"];
+    assert_keyed_sends(PartitionerScheme::KafkaJs, 6, &[(a, 1), (b, 3), (c, 0)]).await?;
+    assert_keyed_sends(PartitionerScheme::KafkaJs, 24, &[(a, 19), (b, 15), (c, 18)]).await?;
+    assert_keyed_sends(PartitionerScheme::Java, 6, &[(a, 4), (b, 3), (c, 3)]).await?;
+    assert_keyed_sends(PartitionerScheme::Java, 24, &[(a, 4), (b, 21), (c, 3)]).await?;
     Ok(())
 }
 
-async fn assert_keyed_sends(scheme: PartitionerScheme, cases: Vec<Case>) -> Result<()> {
+async fn assert_keyed_sends(
+    scheme: PartitionerScheme, partitions: i32, cases: &[Case],
+) -> Result<()> {
     let topic = unique("omnia.live.partitions");
-    create_topic(&topic, 12).await?;
+    create_topic(&topic, partitions).await?;
 
-    let backend = Client::connect_with(options(12, scheme, None, None)).await?;
+    let backend = Client::connect_with(options(scheme, None, None)).await?;
     let producer: Arc<dyn Endpoint> = MessagingClient::endpoint(&backend).await?;
 
-    for (payload, metadata, _) in &cases {
-        producer.send(topic.clone(), keyed_message(payload, metadata)).await?;
+    for &(key, _) in cases {
+        producer.send(topic.clone(), keyed_message(key, &[("key", key)])).await?;
     }
 
     let consumer = observer(&topic)?;
@@ -269,17 +260,83 @@ async fn assert_keyed_sends(scheme: PartitionerScheme, cases: Vec<Case>) -> Resu
             .await
             .context("timed out waiting for produced messages")?
             .context("observer recv")?;
-        let payload = String::from_utf8(msg.payload().unwrap_or_default().to_vec())?;
-        landed.insert(payload, msg.partition());
+        let key = String::from_utf8(msg.key().unwrap_or_default().to_vec())?;
+        landed.insert(key, msg.partition());
     }
 
-    for (payload, _, expected) in &cases {
+    for (key, expected) in cases {
         assert_eq!(
-            landed.get(*payload),
+            landed.get(*key),
             Some(expected),
-            "'{payload}' should land on partition {expected}: {landed:?}"
+            "{scheme:?} on {partitions} partitions should land '{key}' on {expected}: {landed:?}"
         );
     }
+    Ok(())
+}
+
+// A `partition` entry travels as a header like any other, and the record is
+// placed by its key alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Kafka broker (KAFKA_BROKERS); run with --run-ignored"]
+async fn headers() -> Result<()> {
+    use rdkafka::message::Headers as _;
+
+    let entries =
+        [("content-type", "application/json"), ("correlation-id", "c-1"), ("partition", "5")];
+
+    let topic = unique("omnia.live.headers");
+    create_topic(&topic, 6).await?;
+    let backend = Client::connect_with(options(
+        PartitionerScheme::KafkaJs,
+        Some(ConsumerOptions {
+            topics: vec![topic.clone()],
+            group_id: Some(unique("omnia-live-headers")),
+        }),
+        None,
+    ))
+    .await?;
+    let client: Arc<dyn Endpoint> = MessagingClient::endpoint(&backend).await?;
+    let mut consuming = Consuming::start(&client, UNBOUNDED).await;
+
+    let sent = [&entries[..], &[("key", "599999")]].concat();
+    client.send(topic.clone(), keyed_message(r#"{"hello":"headers"}"#, &sent)).await?;
+
+    // the record on the wire
+    let raw = observer(&topic)?;
+    let record = tokio::time::timeout(RECV_TIMEOUT, raw.recv())
+        .await
+        .context("timed out waiting for the record")?
+        .context("observer recv")?;
+    assert_eq!(record.key(), Some(&b"599999"[..]));
+    assert_eq!(record.partition(), 0, "the key places the record, not the `partition` entry");
+    let mut headers = Vec::new();
+    for header in record.headers().context("the record carries headers")?.iter() {
+        headers.push((header.key, std::str::from_utf8(header.value.unwrap_or_default())?));
+    }
+    headers.sort_unstable();
+    assert_eq!(headers, entries);
+
+    // the delivery the host sees
+    let delivered = consuming.next().await?;
+    let metadata = delivered.message.metadata.as_ref().context("a record carries metadata")?;
+    let mut names: Vec<&str> = metadata.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let expected = [
+        "content-type",
+        "correlation-id",
+        "key",
+        "offset",
+        "partition",
+        "source-partition",
+        "timestamp",
+    ];
+    assert_eq!(names, expected);
+    for (name, value) in entries {
+        assert_eq!(delivered.metadata(name), value);
+    }
+    assert_eq!(delivered.key(), "599999");
+    assert_eq!(delivered.metadata("source-partition"), "0");
+    delivered.complete(Ok(()));
     Ok(())
 }
 
@@ -356,7 +413,6 @@ impl RegistrySubscriber {
 
         let group = unique("omnia-live-registry");
         let options = options(
-            1,
             PartitionerScheme::KafkaJs,
             Some(ConsumerOptions {
                 topics: vec![topic.clone()],
@@ -499,7 +555,6 @@ async fn at_least_once() -> Result<()> {
     create_topic(&topic, 1).await?;
     let group = unique("omnia-live-offsets");
     let backend = Client::connect_with(options(
-        1,
         PartitionerScheme::KafkaJs,
         Some(ConsumerOptions {
             topics: vec![topic.clone()],
@@ -625,7 +680,6 @@ async fn reject() -> Result<()> {
     create_topic(&topic, 1).await?;
     let group = unique("omnia-live-reject");
     let backend = Client::connect_with(options(
-        1,
         PartitionerScheme::KafkaJs,
         Some(ConsumerOptions {
             topics: vec![topic.clone()],
@@ -663,7 +717,6 @@ async fn stop() -> Result<()> {
     create_topic(&topic, 1).await?;
     let group = unique("omnia-live-stop");
     let backend = Client::connect_with(options(
-        1,
         PartitionerScheme::KafkaJs,
         Some(ConsumerOptions {
             topics: vec![topic.clone()],
@@ -769,7 +822,6 @@ async fn registry_outage() -> Result<()> {
         api_secret: None,
     };
     let backend = Client::connect_with(options(
-        1,
         PartitionerScheme::KafkaJs,
         Some(consumer.clone()),
         Some(unreachable),
@@ -800,7 +852,6 @@ async fn registry_outage() -> Result<()> {
     assert_eq!(group_offset(&group, &topic)?, Some(1), "the record is not committed");
 
     let backend = Client::connect_with(options(
-        1,
         PartitionerScheme::KafkaJs,
         Some(consumer),
         Some(registry_options),

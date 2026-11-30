@@ -297,30 +297,35 @@ conditions 7 to 12.
 _Closes D2._
 
 `KAFKA_PARTITIONER` takes `kafkajs` (default) or `java`. The Java scheme is
-Kafka's `Utils.murmur2` in wrapping 32-bit arithmetic, giving partition
-`(h & 0x7fffffff) % count`. `metadata["partition"]` takes precedence over
-both. The KafkaJS default stays because the Node producers use it.
+Kafka's `Utils.murmur2` in wrapping 32-bit arithmetic. Both give partition
+`(h & 0x7fffffff) % count`, where `count` is the topic's own partition
+count, as KafkaJS and the Java client take it. The backend registers the
+scheme as librdkafka's partitioner, which passes in the count it reads from
+the cluster and refreshes as partitions are added. The KafkaJS default
+stays because the Node producers use it.
 
-Tests: the `partitioning` unit test over both schemes with known vectors,
-and the live test `keyed_sends` under both schemes.
+Tests: the live test `keyed_sends`, under both schemes on topics of 6 and
+24 partitions.
 
 ### 4. Keys on the wire
 
 _Closes D3._
 
 Each inbound record's metadata carries `key`, `source-partition`, `offset`
-and `timestamp` alongside its headers. The partition is not under
-`partition`, which a send reads as its destination: a guest forwarding a
-record's metadata keeps its key and lets the partitioner place it. A send
-with no `metadata["key"]` goes out with a null key. The delivery callback tolerates a null or non-UTF-8
-key.
+and `timestamp` alongside its headers, and the record's own entries
+replace any header of the same name. A send makes `metadata["key"]` the
+record's key, and goes out with a null key without one. Every other entry
+is sent as a header of the same name, the content type as `content-type`,
+so a message crosses Kafka whole. A guest forwarding a record's metadata
+keeps its key and lets the partitioner place it. The delivery callback
+tolerates a null or non-UTF-8 key.
 
 ### 5. Errors — stop reporting failure as success
 
 _Closes D4, D5 and D6._
 
-- `send` returns librdkafka's refusal to queue a record (queue full, too
-  large, invalid partition) to the guest, after one retry on a full queue.
+- `send` returns librdkafka's refusal to queue a record (queue full, or too
+  large) to the guest, after one retry on a full queue.
   `send` returning `Ok` means queued, not delivered. Delivery is change 8's
   concern.
 - A fatal consumer error ends the record stream with the error's detail.
@@ -745,7 +750,7 @@ topic rather than infer from these numbers.
   scripted records and a scripted handler; the partitioner; the wire
   format; the single-flight schema cache.
 - **`omnia-kafka` live tests** (`#[ignore]`d, recipe in the crate README):
-  `keyed_sends`, `registry_wire_format`, `registry_unframed`,
+  `keyed_sends`, `headers`, `registry_wire_format`, `registry_unframed`,
   `registry_id_mismatch`, `registry_outage`, `at_least_once`, `reject`
   and `stop`, with the test playing the host's `Handler`.
 - **End to end.** The `runtime` example running `trip-update` over a
@@ -757,8 +762,7 @@ topic rather than infer from these numbers.
 - Encoding by per-topic configuration rather than registry lookup; the
   magic-byte sniff cannot work outbound.
 - Picking up a new schema version for encode without a restart.
-- Per-topic partition count and partitioner, in place of the global
-  `KAFKA_PARTITION_COUNT` and `KAFKA_PARTITIONER`.
+- A `KAFKA_PARTITIONER` scheme per topic, in place of the global one.
 - An opt-in `send` that waits for delivery.
 - A dead-letter topic, so a dropped record keeps its bytes.
 - Pausing one partition, rather than restarting, when a record fails.

@@ -2,6 +2,7 @@
 
 pub mod store;
 
+use std::collections::HashSet;
 use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +20,7 @@ pub struct Client {
     http: reqwest::Client,
     base_url: Arc<str>,
     hmac_key: Arc<[u8]>,
+    collections: Arc<HashSet<String>>,
 }
 
 impl Debug for Client {
@@ -32,6 +34,7 @@ impl Connect for Client {
 
     #[tracing::instrument(skip(options))]
     async fn connect_with(options: Self::ConnectOptions) -> anyhow::Result<Self> {
+        let collections = Arc::new(store::declare(&options.collections)?);
         let base_url: Arc<str> = options.base_url().into();
         let hmac_key: Arc<[u8]> = Base64::decode_vec(&options.key)
             .context("decoding storage account key from base64")?
@@ -45,6 +48,7 @@ impl Connect for Client {
             http,
             base_url,
             hmac_key,
+            collections,
         })
     }
 }
@@ -67,6 +71,10 @@ pub struct ConnectOptions {
     /// sovereign-cloud / Azure Stack endpoint as needed.
     #[env(from = "AZURE_TABLE_ENDPOINT", default = "")]
     pub endpoint: String,
+
+    /// Tables a guest may open as collections, comma-separated.
+    #[env(from = "DOCSTORE_COLLECTIONS", default = "default", with = omnia::env::list)]
+    pub collections: Vec<String>,
 }
 
 impl Debug for ConnectOptions {
@@ -75,6 +83,7 @@ impl Debug for ConnectOptions {
             .field("name", &self.name)
             .field("endpoint", &self.endpoint)
             .field("key", &"<redacted>")
+            .field("collections", &self.collections)
             .finish()
     }
 }

@@ -2,6 +2,7 @@
 
 mod key_vault;
 
+use std::collections::HashSet;
 use std::fmt::{self, Debug};
 use std::sync::Arc;
 
@@ -16,11 +17,12 @@ use tracing::instrument;
 #[derive(Clone)]
 pub struct Client {
     key_vault: Option<Arc<SecretClient>>,
+    lockers: Arc<HashSet<String>>,
 }
 
 impl Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Client").finish_non_exhaustive()
+        f.debug_struct("Client").field("lockers", &self.lockers).finish_non_exhaustive()
     }
 }
 
@@ -29,6 +31,7 @@ impl Connect for Client {
 
     #[instrument]
     async fn connect_with(options: Self::ConnectOptions) -> Result<Self> {
+        let lockers = Arc::new(key_vault::declare(options.lockers)?);
         let credential: Arc<dyn TokenCredential> = if let Some(cred) = &options.credential {
             ClientSecretCredential::new(
                 &cred.tenant_id,
@@ -43,7 +46,10 @@ impl Connect for Client {
 
         let Some(url) = &options.keyvault_url else {
             tracing::info!("no azure keyvault url provided");
-            return Ok(Self { key_vault: None });
+            return Ok(Self {
+                key_vault: None,
+                lockers,
+            });
         };
 
         let client = SecretClient::new(url, Arc::clone(&credential), None)
@@ -52,6 +58,7 @@ impl Connect for Client {
 
         Ok(Self {
             key_vault: Some(Arc::new(client)),
+            lockers,
         })
     }
 }
@@ -66,6 +73,9 @@ pub struct ConnectOptions {
     /// Key Vault URL. When absent, the vault is disabled.
     #[env(from = "AZURE_KEYVAULT_URL")]
     pub keyvault_url: Option<String>,
+    /// Lockers a guest may open, comma-separated.
+    #[env(from = "VAULT_LOCKERS", default = "default", with = omnia::env::list)]
+    pub lockers: Vec<String>,
 }
 
 /// Azure service principal credential fields.

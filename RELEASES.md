@@ -7,6 +7,17 @@ Pairs with omnia 0.39.x.
 ### Breaking
 
 - Every `omnia-*` dependency moves to omnia 0.39.0.
+- `omnia-azure-vault` and `omnia-azure-table` refuse a locker or collection
+  the deployment does not declare with `not-found`, where they opened any
+  name ([#209](https://github.com/augentic/omnia-backends/issues/209)):
+  - `VAULT_LOCKERS` and `DOCSTORE_COLLECTIONS` declare them, comma-separated,
+    and each declares `default` alone when unset;
+  - on Azure Table a declared name is a table, which a collection may narrow
+    to a partition, as in `orders/tenant-a`;
+  - connecting fails on a locker name with anything but ASCII letters,
+    digits, `_` and `-`, and on a table name Azure refuses;
+  - `omnia-azure-vault`'s `ConnectOptions` gains `lockers`, and
+    `omnia-azure-table`'s gains `collections`.
 - `omnia-git` holds each address a `clone`, `fetch`, or `push` dials to the
   guest's `hosts` grant
   ([#190](https://github.com/augentic/omnia-backends/issues/190)). Under a
@@ -173,6 +184,13 @@ Pairs with omnia 0.39.x.
   demo server. There anyone could read its messages, key-value entries and
   object stores, send it messages, and change or delete what it stored
   ([#210](https://github.com/augentic/omnia-backends/issues/210)).
+- `omnia-azure-vault` opens only the lockers `VAULT_LOCKERS` declares, and
+  `omnia-azure-table` serves and creates only the tables
+  `DOCSTORE_COLLECTIONS` declares. Every release up to 0.32.1 let a guest
+  read, overwrite and delete the secrets in any locker of the vault. It
+  could also read, write and delete the documents in any table of the
+  storage account, another application's included, and create tables there
+  ([#209](https://github.com/augentic/omnia-backends/issues/209)).
 
 ---
 

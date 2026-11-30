@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use anyhow::{Context, anyhow};
+use anyhow::{Context, anyhow, ensure};
 use azure_security_keyvault_secrets::SecretClient;
 use azure_security_keyvault_secrets::models::{Secret, SetSecretParameters};
 use base64ct::{Base64UrlUnpadded, Encoding};
@@ -9,13 +10,17 @@ use futures::TryStreamExt;
 use futures::future::FutureExt;
 use http::StatusCode;
 use omnia::FutureResult;
-use omnia_wasi_vault::{Locker, VaultClient};
+use omnia_wasi_vault::{Error, Locker, VaultClient};
 
 use crate::Client;
 
 impl VaultClient for Client {
     fn open_locker(&self, identifier: String) -> FutureResult<Arc<dyn Locker>> {
         tracing::trace!("opening locker: {identifier}");
+        if !self.lockers.contains(&identifier) {
+            let err = Error::NotFound(format!("locker `{identifier}` is not declared"));
+            return async move { Err(err.into()) }.boxed();
+        }
 
         let Some(key_vault) = &self.key_vault else {
             return async move { Err(anyhow!("azure keyvault not configured for this client")) }
@@ -29,6 +34,17 @@ impl VaultClient for Client {
         }
         .boxed()
     }
+}
+
+// A declared name holds only ASCII letters, digits, `_`, and `-`, the portable
+// locker names `omnia:vault` requires every backend to store.
+pub fn declare(names: Vec<String>) -> anyhow::Result<HashSet<String>> {
+    for name in &names {
+        let valid = !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+        ensure!(valid, "locker name `{name}` must hold only ASCII letters, digits, `_`, and `-`");
+    }
+    Ok(names.into_iter().collect())
 }
 
 struct AzLocker {

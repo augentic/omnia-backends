@@ -170,6 +170,7 @@ pub async fn main() {
         name: env::var("AZURE_STORAGE_ACCOUNT").expect("Set AZURE_STORAGE_ACCOUNT"),
         key: env::var("AZURE_STORAGE_KEY").expect("Set AZURE_STORAGE_KEY"),
         endpoint: env::var("AZURE_TABLE_ENDPOINT").unwrap_or_default(),
+        collections: vec![TABLE.to_owned()],
     };
     let client = Client::connect_with(opts).await.expect("connect");
 

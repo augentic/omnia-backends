@@ -5,6 +5,8 @@ pub mod document;
 pub mod filter;
 pub mod query;
 
+use std::collections::HashSet;
+
 use anyhow::{Context, anyhow, bail};
 use base64ct::{Base64, Encoding};
 use futures::future::FutureExt;
@@ -24,8 +26,11 @@ const ACCEPT_HEADER: &str = "application/json;odata=fullmetadata";
 impl Client {
     /// Create the named table when absent; `true` when this call created it.
     ///
-    /// A write creates its table when the table does not exist yet, so this
-    /// is needed only to create a table ahead of any write.
+    /// A write to a declared table creates it when it does not exist yet, so
+    /// this is needed only to create a table ahead of any write. It creates a
+    /// table whether or not [`ConnectOptions::collections`] declares it.
+    ///
+    /// [`ConnectOptions::collections`]: crate::ConnectOptions::collections
     ///
     /// # Errors
     ///
@@ -52,8 +57,32 @@ impl Client {
         Err(refusal.into_error("create table"))
     }
 
-    // A collection is created by its first write, so a write whose table
-    // does not exist yet creates the table and is sent once more.
+    // A collection is a table, alone or narrowed to a partition. A table the
+    // deployment does not declare is `not-found`, so no call on it sends a
+    // request.
+    fn parse_collection<'a>(
+        &self, collection: &'a str,
+    ) -> anyhow::Result<(&'a str, Option<&'a str>)> {
+        let (table, pk) = match collection.split_once('/') {
+            Some((table, pk)) if !table.is_empty() && !pk.is_empty() => (table, Some(pk)),
+            Some((table, _)) if !table.is_empty() => bail!(Error::Invalid(format!(
+                "collection '{collection}' has an empty partition key after '/'"
+            ))),
+            Some(_) => {
+                bail!(Error::Invalid(format!("collection '{collection}' has an empty table name")))
+            }
+            None if !collection.is_empty() => (collection, None),
+            _ => bail!(Error::Invalid("collection must not be empty".to_owned())),
+        };
+        if !self.collections.contains(table) {
+            bail!(Error::NotFound(format!("collection `{table}` is not declared")));
+        }
+        Ok((table, pk))
+    }
+
+    // A declared table is created by its first write, so a write whose table
+    // does not exist yet creates it and is sent once more. Every caller has
+    // checked the table is declared.
     async fn write(
         &self, table: &str, method: Method, uri: &str, body: &Value,
     ) -> anyhow::Result<Response> {
@@ -152,9 +181,9 @@ impl DocStoreClient for Client {
     fn get(&self, collection: String, id: String) -> FutureResult<Option<Document>> {
         let client = self.clone();
         async move {
-            let (table, _scope_pk) = parse_collection(&collection)?;
+            let (table, _scope_pk) = client.parse_collection(&collection)?;
             let (pk, rk) = document::decode_id(&id)?;
-            let uri = client.entity_uri(&table, pk, rk);
+            let uri = client.entity_uri(table, pk, rk);
 
             let response = client
                 .signed_request(Method::GET, &uri)?
@@ -180,11 +209,11 @@ impl DocStoreClient for Client {
     fn insert(&self, collection: String, doc: Document) -> FutureResult<bool> {
         let client = self.clone();
         async move {
-            let (table, _scope_pk) = parse_collection(&collection)?;
+            let (table, _scope_pk) = client.parse_collection(&collection)?;
             let uri = format!("{}/{table}", client.base_url);
             let body = document::flatten(&doc)?;
 
-            let response = client.write(&table, Method::POST, &uri, &body).await?;
+            let response = client.write(table, Method::POST, &uri, &body).await?;
             if response.status().is_success() {
                 return Ok(true);
             }
@@ -200,12 +229,12 @@ impl DocStoreClient for Client {
     fn put(&self, collection: String, doc: Document) -> FutureResult<()> {
         let client = self.clone();
         async move {
-            let (table, _scope_pk) = parse_collection(&collection)?;
+            let (table, _scope_pk) = client.parse_collection(&collection)?;
             let (pk, rk) = document::decode_id(&doc.id)?;
-            let uri = client.entity_uri(&table, pk, rk);
+            let uri = client.entity_uri(table, pk, rk);
             let body = document::flatten(&doc)?;
 
-            let response = client.write(&table, Method::PUT, &uri, &body).await?;
+            let response = client.write(table, Method::PUT, &uri, &body).await?;
             if !response.status().is_success() {
                 return Err(Refusal::read(response).await.into_error("put"));
             }
@@ -217,9 +246,9 @@ impl DocStoreClient for Client {
     fn delete(&self, collection: String, id: String) -> FutureResult<bool> {
         let client = self.clone();
         async move {
-            let (table, _scope_pk) = parse_collection(&collection)?;
+            let (table, _scope_pk) = client.parse_collection(&collection)?;
             let (pk, rk) = document::decode_id(&id)?;
-            let uri = client.entity_uri(&table, pk, rk);
+            let uri = client.entity_uri(table, pk, rk);
 
             let response = client
                 .signed_request(Method::DELETE, &uri)?
@@ -244,12 +273,12 @@ impl DocStoreClient for Client {
     ) -> FutureResult<QueryResult> {
         let client = self.clone();
         async move {
+            let (table, pk) = client.parse_collection(&collection)?;
             check_options(&options)?;
             let fetch_limit = options.limit as usize;
 
-            let (table, pk) = parse_collection(&collection)?;
             let user_filter = filter::to_odata(&filter)?;
-            let odata_filter = build_odata_filter(pk.as_deref(), user_filter.as_deref());
+            let odata_filter = build_odata_filter(pk, user_filter.as_deref());
 
             let mut all_documents: Vec<Document> = Vec::new();
             let mut next_continuation = options.continuation.clone();
@@ -259,7 +288,7 @@ impl DocStoreClient for Client {
 
                 let (body, continuation) = client
                     .fetch_page(
-                        &table,
+                        table,
                         odata_filter.as_deref(),
                         remaining,
                         next_continuation.as_deref(),
@@ -401,26 +430,13 @@ fn check_options(options: &QueryOpts) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn parse_collection(collection: &str) -> anyhow::Result<(String, Option<String>)> {
-    match collection.split_once('/') {
-        Some((table, pk)) if !table.is_empty() && !pk.is_empty() => {
-            validate_table_name(table)?;
-            Ok((table.to_owned(), Some(pk.to_owned())))
-        }
-        Some((table, _)) if !table.is_empty() => {
-            bail!(Error::Invalid(format!(
-                "collection '{collection}' has an empty partition key after '/'"
-            )))
-        }
-        Some(_) => {
-            bail!(Error::Invalid(format!("collection '{collection}' has an empty table name")))
-        }
-        None if !collection.is_empty() => {
-            validate_table_name(collection)?;
-            Ok((collection.to_owned(), None))
-        }
-        _ => bail!(Error::Invalid("collection must not be empty".to_owned())),
+// A declared name is a table, never a partition, so it must be a name Azure
+// takes for a table.
+pub(crate) fn declare(names: &[String]) -> anyhow::Result<HashSet<String>> {
+    for name in names {
+        validate_table_name(name)?;
     }
+    Ok(names.iter().cloned().collect())
 }
 
 fn validate_table_name(table: &str) -> anyhow::Result<()> {

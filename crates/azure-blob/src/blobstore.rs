@@ -348,9 +348,12 @@ async fn current_etag(blob_client: &BlobClient, container: &str) -> anyhow::Resu
     }
 }
 
+// a listing reports a blob's etag bare where a response header quotes it, so
+// every etag takes the quoted form `If-Match` sends back
 fn token(etag: Option<azure_core::http::Etag>) -> anyhow::Result<Etag> {
-    let etag = etag.context("the service reported no etag for the blob")?;
-    Ok(Etag::from(String::from(etag)))
+    let etag = String::from(etag.context("the service reported no etag for the blob")?);
+    let quoted = if etag.starts_with('"') { etag } else { format!("\"{etag}\"") };
+    Ok(Etag::from(quoted))
 }
 
 // the whole blob takes no `Range` header, and a read to the end no last byte

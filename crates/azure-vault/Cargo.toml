@@ -32,7 +32,7 @@ omnia.workspace = true
 omnia-wasi-vault.workspace = true
 tracing.workspace = true
 
-# The live test (`tests/live.rs`) is a separate crate; it needs tokio's test
+# The suites under `tests/` are separate crates; they need tokio's test
 # runtime, which the library dependencies do not enable.
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

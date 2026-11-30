@@ -5,7 +5,9 @@
 
 Azure Key Vault secrets backend for the Omnia WASI runtime, implementing the `wasi-vault` interface.
 
-Manages secrets in Azure Key Vault using the official `azure_security_keyvault_secrets` SDK. Secrets are base64url-encoded and namespaced per locker identifier. An absent secret reads as `None`, and deleting one succeeds.
+Manages secrets in Azure Key Vault using the official `azure_security_keyvault_secrets` SDK. A guest opens only the lockers `VAULT_LOCKERS` declares, and any other name fails with `not-found`. Secrets are base64url-encoded and namespaced per locker identifier.
+
+An absent secret reads as `None`, and deleting one succeeds.
 
 MSRV: Rust 1.100
 
@@ -17,8 +19,11 @@ MSRV: Rust 1.100
 | `AZURE_TENANT_ID` | no | | Tenant ID for service principal auth |
 | `AZURE_CLIENT_ID` | no | | Client ID for service principal auth |
 | `AZURE_CLIENT_SECRET` | no | | Client secret for service principal auth |
+| `VAULT_LOCKERS` | no | `default` | Comma-separated lockers a guest may open |
 
 When no service principal credentials are set, `DeveloperToolsCredential` is used as a fallback.
+
+A locker name holds only ASCII letters, digits, `_`, and `-`, and connecting fails on any other.
 
 ## Usage
 

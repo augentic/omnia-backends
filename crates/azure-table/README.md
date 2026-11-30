@@ -39,9 +39,15 @@ For `query()`, appending `/{PartitionKey}` scopes the scan to a single
 partition. The partition key for point operations is always derived from the
 `id`, never from the collection string.
 
-A table is created on the first write to it, so a deployment needs no setup
-step. Until then the table reads as empty: `get` returns nothing, `delete`
-returns `false`, and `query` returns an empty page.
+Each name `DOCSTORE_COLLECTIONS` declares is a table, and connecting fails on
+a name Azure refuses for one: 3 to 63 ASCII letters and digits, starting with
+a letter, and not `tables`. A collection names a declared table, alone or
+narrowed to a partition as in `users/tenant-a`. Any other collection fails
+with `not-found` before a request is sent.
+
+Only a declared table is created on the first write to it, so a deployment
+needs no setup step. Until then the table reads as empty: `get` returns
+nothing, `delete` returns `false`, and `query` returns an empty page.
 
 ## Composite ID Format
 
@@ -131,7 +137,8 @@ A failure reaches the guest as one of the `omnia:docstore` error kinds.
 
 | Kind | Failure |
 |------|---------|
-| `invalid` | A malformed collection, table name, or id; a body that is not a JSON object; or a request the service refuses with `400` or `413` |
+| `not-found` | A collection whose table `DOCSTORE_COLLECTIONS` does not declare |
+| `invalid` | A malformed collection or id; a body that is not a JSON object; or a request the service refuses with `400` or `413` |
 | `denied` | A request the service refuses with `401` or `403` |
 | `unsupported` | A query feature in the table above, or an integer beyond the `Edm.Int64` range |
 | `unavailable` | A table still being deleted, a `408`, `429`, or `5xx`, or a connection that fails or times out |
@@ -148,6 +155,7 @@ The `azure_data_tables` crate is on a [legacy branch](https://github.com/Azure/a
 | `AZURE_STORAGE_ACCOUNT` | yes | | Storage account name |
 | `AZURE_STORAGE_KEY` | yes | | Storage account access key |
 | `AZURE_TABLE_ENDPOINT` | no | `https://{account}.table.core.windows.net` | Table service endpoint URL |
+| `DOCSTORE_COLLECTIONS` | no | `default` | Comma-separated tables a guest may open as collections |
 
 Set `AZURE_TABLE_ENDPOINT` to override the default public-cloud URL. Common
 values:
@@ -181,7 +189,7 @@ let options = omnia_azure_table::ConnectOptions::load_env()?;
 let client = Client::connect_with(options).await?;
 
 // Create the table ahead of the first write (admin helper, not part of omnia:docstore)
-client.ensure_table("my_table").await?;
+client.ensure_table("mytable").await?;
 ```
 
 ## Live tests
@@ -195,9 +203,9 @@ client.ensure_table("my_table").await?;
   and the shapes refused as `unsupported` or `invalid`.
 
 `docstore_document_db` empties the rows' tables (`insertexists`,
-`portablequery`, `optionalquery`) one entity at a time before it runs, so
-point the suite at an account of your own. The tests are `#[ignore]`d so they
-never run in CI; run them explicitly:
+`portablequery`, `filterlimits`, `optionalquery`) one entity at a time before
+it runs, so point the suite at an account of your own. The tests are
+`#[ignore]`d so they never run in CI; run them explicitly:
 
 ```bash
 docker run -d --name azurite -p 10002:10002 mcr.microsoft.com/azure-storage/azurite \

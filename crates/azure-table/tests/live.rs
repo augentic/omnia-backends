@@ -14,8 +14,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use omnia::{Connect, ExitStatus};
-use omnia_azure_table::{Client, encode_id};
+use omnia::{Connect as _, ExitStatus};
+use omnia_azure_table::{Client, ConnectOptions, encode_id};
 use omnia_test::host::{Backends, Deployment};
 use omnia_wasi_docstore::{
     Condition, DocStoreClient, Document, Error, QueryOpts, SortField, Test, Value as Operand,
@@ -29,8 +29,18 @@ test_programs::foreach_docstore!();
 
 const TABLE: &str = "omnialive";
 
+// The collections the rows open. The row that opens `undeclared` passes only
+// while it stays undeclared.
+const ROWS: [&str; 4] = ["insertexists", "portablequery", "filterlimits", "optionalquery"];
+
+async fn connect(collections: &[&str]) -> Result<Client> {
+    let mut options = ConnectOptions::load_env()?;
+    options.collections = collections.iter().map(|&name| name.to_owned()).collect();
+    Client::connect_with(options).await
+}
+
 async fn client() -> Result<Client> {
-    let client = <Client as Connect>::connect().await?;
+    let client = connect(&[TABLE]).await?;
     client.ensure_table(TABLE).await?;
     Ok(client)
 }
@@ -68,8 +78,8 @@ fn text(text: &str) -> Operand {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live: empties the rows' tables in Azure Table Storage (AZURE_STORAGE_ACCOUNT/KEY); run with --run-ignored"]
 async fn docstore_document_db() -> Result<()> {
-    let client = <Client as Connect>::connect().await?;
-    for collection in ["insertexists", "portablequery", "optionalquery"] {
+    let client = connect(&ROWS).await?;
+    for collection in ROWS {
         let stored = client.query(collection.to_owned(), Vec::new(), opts()).await?;
         for document in stored.documents {
             client.delete(collection.to_owned(), document.id).await?;

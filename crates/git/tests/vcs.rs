@@ -496,6 +496,56 @@ async fn vcs_refusals() {
     assert_eq!(git.git(&origin, &["log", "-1", "--format=%s", "emery/x"]), "a's");
 }
 
+// The cap leaves room for the configuration listing every call starts with,
+// and the deadline for every step of the merge and the history.
+#[tokio::test]
+async fn vcs_limits() {
+    const CAP: usize = 64 * 1024;
+    let git = Hermetic::new();
+    let scratch = scratch();
+    let at = |name: &str| scratch.path().join(name);
+
+    // a merge whose kept side is four times the cap
+    let merged = at("merged");
+    seed(&git, &merged, "big.txt");
+    git.git(&merged, &["add", "-A"]);
+    git.git(&merged, &["commit", "-qm", "base"]);
+    git.git(&merged, &["checkout", "--quiet", "-b", "theirs"]);
+    fs::write(merged.join("big.txt"), "theirs\n".repeat(4 * CAP / 7)).expect("their side");
+    git.git(&merged, &["commit", "-qam", "theirs"]);
+    git.git(&merged, &["checkout", "--quiet", "main"]);
+    fs::write(merged.join("big.txt"), "ours\n").expect("our side");
+    git.git(&merged, &["commit", "-qam", "ours"]);
+    let head = git.git(&merged, &["rev-parse", "HEAD"]);
+
+    // a history whose one message is twice the cap
+    let logged = at("logged");
+    seed(&git, &logged, "a.txt");
+    git.git(&logged, &["add", "-A"]);
+    git.git(&logged, &["commit", "-qm", "base"]);
+    let base = git.git(&logged, &["rev-parse", "HEAD"]);
+    let message = git.path("message");
+    fs::write(&message, "m".repeat(2 * CAP)).expect("the long message");
+    let file = message.display().to_string();
+    git.git(&logged, &["commit", "--quiet", "--allow-empty", "-F", &file]);
+
+    let (url, pid) = git.stalled();
+    let client = git.limited(5, CAP as u64).await;
+    let guest = run_over(client, &scratch, test_programs::VCS_LIMITS, vec![url, base], []);
+    tokio::time::timeout(std::time::Duration::from_secs(120), guest)
+        .await
+        .expect("the guest returns within its limits");
+
+    // the refused merge was unwound onto its head
+    assert!(!merged.join(".git/MERGE_HEAD").exists(), "a merge was left in progress");
+    assert_eq!(git.git(&merged, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git.git(&merged, &["status", "--porcelain"]), "");
+
+    // the stalled remote's process went with the clone
+    let pid = support::pid_of(&fs::read_to_string(pid).expect("the stalled fake ran"));
+    support::await_gone(pid).await;
+}
+
 // The operator lets git follow redirects of the redirecting host, which the
 // guest's list must still refuse, and runs ssh as the simple variant, so a
 // dial is one record of the host and the pack command.

@@ -33,6 +33,8 @@ A merge is held before its commit, and the policy is the backend's to apply rath
 
 What git reports is read into the typed `omnia:vcs` error — `not-a-repository` (a place holding no repository), `exists`, `not-found`, `denied` (a remote that refuses the caller or wants credentials, or a repository or address outside the guest's mounts), `access` (a remote that cannot be reached), `diverged` (a push alone) — and anything else reaches the guest as `other` with git's own words. A location that does not exist is the runtime's refusal, as `not-a-repository`, before any git runs.
 
+Every call is held to the [provider contract's bound](https://github.com/augentic/omnia/blob/main/docs/reference/provider-contract.md#bound-every-call). A call that runs past `GIT_TIMEOUT_SECS` is `access`, which a guest sees as `unavailable`, and a git process that writes more than `GIT_MAX_OUTPUT_BYTES` to a stream fails its call `invalid`. Each names its setting. Either way the process running is stopped with every process it started, and a merge cut off midway is still aborted.
+
 ## Trust
 
 A lent repository is the guest's to write, so its configuration is not the operator's: `.git/config`, `.git/hooks`, and `.gitattributes` are files a guest may have laid, and git reads them by default. Every operation is held to the guest's mounts and to host policy instead:
@@ -87,6 +89,10 @@ What stays with the operator:
 | `GIT_BINARY` | `git` | The git to run, a name on `PATH` or a path |
 | `GIT_UNBOUNDED` | `false` | Run git without the kernel boundary, which a host that cannot enforce one requires |
 | `GIT_MIRRORS` | a directory of the backend's own | Where network remotes are mirrored, outside every mount; kept across clients when set |
+| `GIT_TIMEOUT_SECS` | `600` | How long one call may take, every git process it runs and its wait for a mirror included; past it the call fails `unavailable` |
+| `GIT_MAX_OUTPUT_BYTES` | `268435456`, 256 mebibytes | How much one git process may write to each of its output streams; past it the call fails `invalid` |
+
+Connecting refuses `GIT_TIMEOUT_SECS` or `GIT_MAX_OUTPUT_BYTES` at zero.
 
 Connecting runs `git --version` once and refuses a git older than 2.26, the first with `config --show-scope`, or one that does not run, so a deployment fails at startup rather than at its first operation.
 
@@ -105,12 +111,14 @@ With `GIT_UNBOUNDED` set, the backend logs a warning at connect and runs every o
 - A remote's settings other than its URLs, such as `remote.<name>.fetch`, `prune`, or `tagOpt`, since the backend dials by address. The repository's `fetch.prune` and `fetch.pruneTags` still apply.
 - A push to several URLs carrying on past one that refuses it, as git does.
 - A driver the operator declared that needs the network, such as git-lfs.
+- A background process a helper starts and leaves in git's process group, which ends with the step that started it. git's `cache` credential helper keeps passwords in one, so it keeps none from one step to the next. An ssh connection kept open by `ControlPersist` leaves the group, so it stays.
 
 ### Operator limits
 
 - Each mirror is a second, full copy of its remote, so a shallow clone of a network remote still downloads its full history once. The backend's own mirrors go with the client. Mirrors under `GIT_MIRRORS` are kept and never collected.
 - The files git reads of the host are found at connect, so a file the host's configuration starts to include later is readable only once the client reconnects.
 - On macOS, every git the backend runs for a place starts through `sandbox-exec`.
+- A large repository may need either limit raised. A clone over a slow link can take longer than `GIT_TIMEOUT_SECS`, and a merge whose rule keeps a large file, or a long history, can pass `GIT_MAX_OUTPUT_BYTES`.
 
 ## Usage
 
@@ -127,7 +135,7 @@ omnia::runtime!({
 
 ## Tests
 
-`cargo nextest run -p omnia-git` runs every suite against the `git` on `PATH`, under the kernel boundary, over scratch repositories, origins mounted beside the guest's tree, and an ssh fake that serves repositories outside every mount and logs each dial. A scratch global configuration holds every git the suites run, so nothing of the developer's git configuration or repositories is read or written. The suites need the kernel a deployment needs, and on macOS run outside any Seatbelt profile, since one cannot nest.
+`cargo nextest run -p omnia-git` runs every suite against the `git` on `PATH`, under the kernel boundary, over scratch repositories, origins mounted beside the guest's tree, an ssh fake that serves repositories outside every mount and logs each dial, and one that accepts the connection and never answers, which a client with a deadline of seconds dials. A scratch global configuration holds every git the suites run, so nothing of the developer's git configuration or repositories is read or written. The suites need the kernel a deployment needs, and on macOS run outside any Seatbelt profile, since one cannot nest.
 
 ## License
 

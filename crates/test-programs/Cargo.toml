@@ -157,6 +157,11 @@ path = "programs/vcs/journey.rs"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "vcs_limits"
+path = "programs/vcs/limits.rs"
+crate-type = ["cdylib"]
+
+[[example]]
 name = "vcs_matrix"
 path = "programs/vcs/matrix.rs"
 crate-type = ["cdylib"]

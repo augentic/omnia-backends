@@ -15,6 +15,7 @@ use std::io;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use sha2::{Digest as _, Sha256};
@@ -29,6 +30,8 @@ const MIRRORED: [&str; 2] = ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/ta
 
 // The branch a staging's fill lands on, the source of its push.
 const STAGED: &str = "refs/heads/staged";
+
+const LOCK_POLL: Duration = Duration::from_millis(50);
 
 pub struct Mirror {
     dir: PathBuf,
@@ -56,9 +59,7 @@ impl Mirror {
             .write(true)
             .open(&path)
             .with_context(|| format!("opening {}", path.display()))?;
-        let lock = tokio::task::spawn_blocking(move || exclusive(lock))
-            .await
-            .context("locking a mirror")??;
+        let lock = exclusive(client, lock).await?;
 
         let dir = mirrors.join(format!("{name}.git"));
         if !dir.join("HEAD").exists() {
@@ -107,14 +108,32 @@ impl Mirror {
     }
 }
 
-// Block until no other operation holds the mirror.
+// Wait until no other operation holds the mirror, within what is left of
+// the call's time. The lock is polled, so no thread blocks on it past the
+// call.
+async fn exclusive(client: &Client, lock: File) -> Result<File> {
+    loop {
+        if try_lock(&lock)? {
+            return Ok(lock);
+        }
+        let remaining = client.remaining();
+        if remaining.is_zero() {
+            return Err(client.timed_out());
+        }
+        tokio::time::sleep(LOCK_POLL.min(remaining)).await;
+    }
+}
+
 #[expect(unsafe_code, reason = "`flock` on a descriptor the file holds open")]
-fn exclusive(lock: File) -> Result<File> {
+fn try_lock(lock: &File) -> Result<bool> {
     // SAFETY: the descriptor is the file's own, open for the call.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
-        Ok(lock)
-    } else {
-        Err(io::Error::last_os_error()).context("locking a mirror")
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(false),
+        _ => Err(error).context("locking a mirror"),
     }
 }
 

@@ -1,13 +1,16 @@
 //! What `Client::connect_with` holds the operator's `git` to before any
 //! operation runs: present, no older than the first with
 //! `config --show-scope`, and speaking the C locale whatever the operator's
-//! shell exports. An operator may opt out of the kernel boundary.
+//! shell exports. An operator may opt out of the kernel boundary, and must
+//! set every limit above zero.
 
 mod support;
 
 use std::fs;
 
-use support::{Hermetic, connect, connect_unbounded};
+use omnia::Connect as _;
+use omnia_git::{Client, ConnectOptions};
+use support::{Hermetic, connect, connect_unbounded, options};
 
 #[tokio::test]
 async fn unbounded() {
@@ -42,4 +45,29 @@ async fn git_version() {
 
     let error = connect(git.path("no-such-git")).await.expect_err("missing binary");
     assert!(error.to_string().contains("spawning"), "{error:#}");
+}
+
+#[tokio::test]
+async fn zero_limits() {
+    let git = Hermetic::new();
+    let binary = git.binary();
+    for (setting, options) in [
+        (
+            "timeout_secs",
+            ConnectOptions {
+                timeout_secs: 0,
+                ..options(&binary)
+            },
+        ),
+        (
+            "max_output_bytes",
+            ConnectOptions {
+                max_output_bytes: 0,
+                ..options(&binary)
+            },
+        ),
+    ] {
+        let error = Client::connect_with(options).await.expect_err("a zero limit");
+        assert!(error.to_string().contains(setting), "{error:#}");
+    }
 }

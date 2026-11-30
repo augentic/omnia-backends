@@ -30,6 +30,16 @@ Each connection the host opens holds one pooled session, and every statement
 run through it lands on that session. The host opens one per `omnia:sql`
 call, so session state such as a temporary table does not outlive the call.
 
+- A query's rows are read as they arrive. Once they pass the host's result
+  limit, the backend stops reading, cancels the statement on the server, and
+  fails the query with `invalid`. A row the backend cannot convert stops it
+  the same way, failing with `unsupported`. A transaction the query ran in
+  rolls back, as after any failed statement.
+- A statement whose call is dropped keeps running on the server until it
+  ends. Postgres's `statement_timeout` bounds it, set on the role
+  (`ALTER ROLE app SET statement_timeout = '30s'`) or in `POSTGRES_URL`
+  (`options=-c%20statement_timeout%3D30s`). A statement past it fails with
+  `unavailable`.
 - `execute` returns the rows the statement affected.
 - `batch` runs its statements in one transaction and returns each statement's
   affected count. A failing statement rolls the whole batch back, and so does
@@ -57,7 +67,7 @@ the server's SQLSTATE class where it sent one.
 |------|---------|
 | `not-found` | A database name the deployment does not declare |
 | `denied` | Class `28` (invalid authorization), and `42501` (insufficient privilege) |
-| `invalid` | Classes `22` (data exception) and `42` (syntax or access rule), a value the column type refuses, a value that does not convert to its parameter's type, or a statement given the wrong number of parameters |
+| `invalid` | Classes `22` (data exception) and `42` (syntax or access rule), a value the column type refuses, a value that does not convert to its parameter's type, a statement given the wrong number of parameters, or a result past the host's size limit |
 | `unsupported` | Class `0A` (feature not supported), or a result column of a type the backend does not map |
 | `unavailable` | Classes `08` (connection), `53` (insufficient resources) and `57` (operator intervention), a pool that times out or is closed, or a connection lost in transit |
 | `other` | Anything else, including a constraint violation (class `23`) |
@@ -93,6 +103,12 @@ let client = Client::connect_with(options).await?;
 [`tests/live.rs`](tests/live.rs) runs against a real database.
 
 - `sql_sql_db` runs the `omnia_test::contract::sql` rows from a real guest.
+- `sql_oversized` runs a guest with two queries, each inside a transaction and
+  ending in a row that sleeps a minute. One passes a 4,096-byte result limit
+  and fails `invalid`. The other selects a column the backend does not map
+  and fails `unsupported`. It checks that each transaction rolls back, all
+  within 15 seconds. A failed run leaves a query on the server until its
+  minute is up.
 - `mismatched_types` binds a value to a parameter of another type and reads
   that value back.
 - `empty_select` reads the column names of a query that selects no rows.

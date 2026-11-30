@@ -8,7 +8,9 @@
 //! batch dropped part-way leaves nothing behind. `terminated_backend` is the
 //! pool's gate: a session killed on the server is replaced at the next
 //! checkout. `secret_params` is the logs' gate: no line carries a value a
-//! statement binds.
+//! statement binds. `sql_oversized` is the size limit's gate: a result past
+//! the host's limit fails promptly, and the transaction it fails in rolls
+//! back.
 //!
 //! `#[ignore]`d so it never touches the network in CI. The rows drop their
 //! tables first, so run against a local database (`POSTGRES_URL`):
@@ -25,7 +27,9 @@ use anyhow::Result;
 use omnia::{Connect as _, ExitStatus, FromEnv as _};
 use omnia_postgres::{Client, ConnectOptions};
 use omnia_test::host::{Backends, Deployment};
-use omnia_wasi_sql::{Connection, Error, Row, SqlClient, Statement, Value, WasiSql};
+use omnia_wasi_sql::{
+    Connection, Error, FutureResult, Limits, Row, SqlClient, Statement, Value, WasiSql,
+};
 use support::Captured;
 
 // Every sql program in `crates/test-programs` must have a matching test
@@ -70,6 +74,36 @@ async fn sql_sql_db() -> Result<()> {
         .await?;
     assert_eq!(status, ExitStatus::SUCCESS, "guest failed");
     Ok(())
+}
+
+// Each of the guest's queries ends in a row that sleeps a minute, so a backend
+// that reads past the limit, or a rollback behind a statement nothing
+// cancelled, outlasts the bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Postgres (POSTGRES_URL); run with --run-ignored"]
+async fn sql_oversized() -> Result<()> {
+    let backends = Backends::defaults().await.sql(Limited(Client::connect().await?));
+    let deployment = Deployment::new().guest("guest", test_programs::SQL_OVERSIZED);
+    let run = deployment.run_host::<WasiSql, _>(backends);
+
+    let status = tokio::time::timeout(Duration::from_secs(15), run)
+        .await
+        .expect("the guest finishes within its bound")?;
+    assert_eq!(status, ExitStatus::SUCCESS, "guest `oversized` failed");
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+struct Limited(Client);
+
+impl SqlClient for Limited {
+    fn open(&self, name: String) -> FutureResult<Arc<dyn Connection>> {
+        self.0.open(name)
+    }
+
+    fn limits(&self) -> Limits {
+        Limits { max_bytes: 4 * 1024 }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

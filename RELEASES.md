@@ -148,6 +148,16 @@ Pairs with omnia 0.39.x.
     `BlobStoreClient::limits`;
   - `omnia-nats` refuses both.
 
+### Changed
+
+- `omnia-postgres` stops reading a query's result once it passes the host's
+  size limit, and cancels the statement on the server. The query fails as
+  `invalid`, as the host already failed it, but the backend no longer holds
+  the whole result first. A transaction the query ran in rolls back without
+  waiting for the rest of the result. A statement whose call is dropped
+  still runs to its end, so set Postgres's `statement_timeout` to bound it
+  ([#217](https://github.com/augentic/omnia-backends/issues/217)).
+
 ### Deprecated
 
 - `omnia-opentelemetry`: wire omnia's `OtelDefault` instead. It sends guest

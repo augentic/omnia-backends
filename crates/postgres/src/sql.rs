@@ -5,28 +5,35 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use deadpool_postgres::{GenericClient, Object, PoolError};
+use futures::TryStreamExt as _;
 use futures::future::FutureExt;
 use omnia::FutureResult;
-use omnia_wasi_sql::{Connection, Error, Field, ResultSet, Row, SqlClient, Statement, Value};
+use omnia_wasi_sql::{
+    Connection, Error, Field, Limits, ResultSet, Row, SqlClient, Statement, Value,
+};
 use tokio::sync::RwLock;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::row::Row as PgRow;
 use tokio_postgres::types::{Json, Type, WrongType};
 
-use crate::Client;
 use crate::types::{ParamRef, PgType};
+use crate::{Client, Tls};
 
 impl SqlClient for Client {
     fn open(&self, name: String) -> FutureResult<Arc<dyn Connection>> {
         tracing::debug!("getting connection {name}");
-        let pool = self.0.get(&name.to_ascii_uppercase()).cloned();
+        let database = self.0.get(&name.to_ascii_uppercase()).cloned();
 
         async move {
-            let Some(pool) = pool else {
+            let Some(database) = database else {
                 return Err(Error::NotFound(format!("database `{name}` is not declared")).into());
             };
-            let session = pool.get().await.map_err(|err| checkout_failed(err, &name))?;
-            Ok(Arc::new(PostgresConnection(Arc::new(RwLock::new(session)))) as Arc<dyn Connection>)
+            let session = database.pool.get().await.map_err(|err| checkout_failed(err, &name))?;
+            let connection = PostgresConnection {
+                session: Arc::new(RwLock::new(session)),
+                tls: database.tls,
+            };
+            Ok(Arc::new(connection) as Arc<dyn Connection>)
         }
         .boxed()
     }
@@ -88,26 +95,88 @@ fn client_kind(err: &tokio_postgres::Error) -> Option<fn(String) -> Error> {
 // `query` and `execute` share the session, and `batch` holds it alone, so no
 // other statement lands inside the batch's transaction.
 #[derive(Debug)]
-struct PostgresConnection(Arc<RwLock<Object>>);
+struct PostgresConnection {
+    session: Arc<RwLock<Object>>,
+    tls: Tls,
+}
 
-impl Connection for PostgresConnection {
-    fn query(&self, sql: String, params: Vec<Value>) -> FutureResult<Vec<Row>> {
-        let session = Arc::clone(&self.0);
+impl PostgresConnection {
+    // A statement whose rows stop being read, past `limits` or at a row that
+    // does not convert, is cancelled, so a rollback on the session does not
+    // wait behind the rest of its result. The stream is dropped first, since
+    // the server acts on a cancel only once its pending write completes.
+    fn fetch(
+        &self, sql: String, params: Vec<Value>, limits: Option<Limits>,
+    ) -> FutureResult<ResultSet> {
+        tracing::debug!("query: {sql}, {} params", params.len());
+        let session = Arc::clone(&self.session);
+        let tls = self.tls.clone();
+
         async move {
-            let selected = fetch(session, sql, params).await?;
-            Ok(selected.rows)
+            let params = into_params(&params, "the query")?;
+            let session = session.read_owned().await;
+            let (statement, params) = prepare(&*session, &sql, params, "the query").await?;
+            let columns =
+                statement.columns().iter().map(|column| column.name().to_owned()).collect();
+            let failed = |err| classify(err, "failed to run the query".to_owned());
+            let mut stream =
+                Box::pin(session.query_raw(&statement, refs(&params)).await.map_err(failed)?);
+
+            let mut rows = Vec::new();
+            let mut size = 0_u64;
+            let stopped = loop {
+                let Some(row) = stream.try_next().await.map_err(failed)? else {
+                    break None;
+                };
+                let row = match into_wasi_row(&row) {
+                    Ok(row) => row,
+                    Err(err) => break Some(err),
+                };
+                size = size.saturating_add(row.byte_size());
+                if let Some(limits) = limits
+                    && size > limits.max_bytes
+                {
+                    let message = format!(
+                        "the result passes its backend's limit of {} bytes",
+                        limits.max_bytes
+                    );
+                    break Some(Error::Invalid(message).into());
+                }
+                rows.push(row);
+            };
+            if let Some(err) = stopped {
+                drop(stream);
+                tls.cancel(&session.cancel_token()).await;
+                return Err(err);
+            }
+            drop(session);
+
+            tracing::debug!("query returned {} rows", rows.len());
+            Ok(ResultSet { columns, rows })
         }
         .boxed()
     }
+}
+
+impl Connection for PostgresConnection {
+    fn query(&self, sql: String, params: Vec<Value>) -> FutureResult<Vec<Row>> {
+        let selected = self.fetch(sql, params, None);
+        async move { Ok(selected.await?.rows) }.boxed()
+    }
 
     fn select(&self, sql: String, params: Vec<Value>) -> FutureResult<ResultSet> {
-        let session = Arc::clone(&self.0);
-        async move { fetch(session, sql, params).await }.boxed()
+        self.fetch(sql, params, None)
+    }
+
+    fn select_within(
+        &self, sql: String, params: Vec<Value>, limits: Limits,
+    ) -> FutureResult<ResultSet> {
+        self.fetch(sql, params, Some(limits))
     }
 
     fn execute(&self, sql: String, params: Vec<Value>) -> FutureResult<u64> {
         tracing::debug!("execute: {sql}, {} params", params.len());
-        let session = Arc::clone(&self.0);
+        let session = Arc::clone(&self.session);
 
         async move {
             let params = into_params(&params, "the statement")?;
@@ -119,7 +188,7 @@ impl Connection for PostgresConnection {
 
     fn batch(&self, statements: Vec<Statement>) -> FutureResult<Vec<u64>> {
         tracing::debug!("batch of {} statements", statements.len());
-        let session = Arc::clone(&self.0);
+        let session = Arc::clone(&self.session);
 
         async move {
             let bound = statements
@@ -243,24 +312,6 @@ fn bind(params: Vec<PgType>, types: &[Type], subject: &str) -> anyhow::Result<Ve
 
 fn refs(params: &[PgType]) -> Vec<ParamRef<'_>> {
     params.iter().map(|param| param as ParamRef).collect()
-}
-
-async fn fetch(
-    session: Arc<RwLock<Object>>, sql: String, params: Vec<Value>,
-) -> anyhow::Result<ResultSet> {
-    tracing::debug!("query: {sql}, {} params", params.len());
-    let params = into_params(&params, "the query")?;
-    let session = session.read_owned().await;
-    let (statement, params) = prepare(&*session, &sql, params, "the query").await?;
-    let rows = session
-        .query(&statement, &refs(&params))
-        .await
-        .map_err(|err| classify(err, "failed to run the query".to_owned()))?;
-    drop(session);
-    tracing::debug!("query returned {} rows", rows.len());
-    let columns = statement.columns().iter().map(|column| column.name().to_owned()).collect();
-    let rows = rows.iter().map(into_wasi_row).collect::<anyhow::Result<_>>()?;
-    Ok(ResultSet { columns, rows })
 }
 
 fn into_wasi_row(pg_row: &PgRow) -> anyhow::Result<Row> {

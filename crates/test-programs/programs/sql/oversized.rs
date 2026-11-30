@@ -1,4 +1,4 @@
-//! A query past a backend's 4 KiB result limit, inside a transaction.
+//! A query past a backend's 4,096-byte result limit, inside a transaction.
 //!
 //! - The query is `invalid`. Its row 201 sleeps a minute on the server, so a
 //!   prompt `invalid` shows the backend stopped reading at the limit.

@@ -31,9 +31,9 @@ run through it lands on that session. The host opens one per `omnia:sql`
 call, so session state such as a temporary table does not outlive the call.
 
 - A query's rows are read as they arrive. Once they pass the host's result
-  limit, 256 MiB by default, the backend stops reading, cancels the statement
-  on the server, and fails the query with `invalid`. A transaction the query
-  ran in rolls back, as after any failed statement.
+  limit, the backend stops reading, cancels the statement on the server, and
+  fails the query with `invalid`. A transaction the query ran in rolls back,
+  as after any failed statement.
 - A statement whose call is dropped keeps running on the server until it
   ends. Postgres's `statement_timeout` bounds it, set on the role
   (`ALTER ROLE app SET statement_timeout = '30s'`) or in `POSTGRES_URL`
@@ -103,7 +103,7 @@ let client = Client::connect_with(options).await?;
 
 - `sql_sql_db` runs the `omnia_test::contract::sql` rows from a real guest.
 - `sql_oversized` runs a guest whose query, inside a transaction, passes a
-  4 KiB result limit before a row that sleeps a minute. It checks that the
+  4,096-byte result limit before a row that sleeps a minute. It checks that the
   query fails `invalid` and the transaction rolls back within 15 seconds. A
   failed run leaves the query on the server until its minute is up.
 - `mismatched_types` binds a value to a parameter of another type and reads

@@ -18,6 +18,16 @@ Pairs with omnia 0.39.x.
     digits, `_` and `-`, and on a table name Azure refuses;
   - `omnia-azure-vault`'s `ConnectOptions` gains `lockers`, and
     `omnia-azure-table`'s gains `collections`.
+- `omnia-azure-vault` requires `AZURE_KEYVAULT_URL`, where an unset one
+  started a backend that failed to open every locker, and
+  `ConnectOptions::keyvault_url` is a `String`
+  ([#205](https://github.com/augentic/omnia-backends/issues/205)).
+- `omnia-azure-vault` stores each secret under a SHA-256 hash of its locker
+  and name, which the secret's tags record
+  ([#205](https://github.com/augentic/omnia-backends/issues/205)):
+  - it no longer reads, lists or deletes a secret an earlier version stored,
+    which stays in the vault under its old name;
+  - an earlier version reads none of the secrets it stores.
 - `omnia-git` holds each address a `clone`, `fetch`, or `push` dials to the
   guest's `hosts` grant
   ([#190](https://github.com/augentic/omnia-backends/issues/190)). Under a
@@ -119,6 +129,19 @@ Pairs with omnia 0.39.x.
 - `omnia-azure-blob` checks a container exists when it is opened, so opening
   a missing one fails as `not-found`, at one request per open
   ([#202](https://github.com/augentic/omnia-backends/issues/202)).
+- `omnia-azure-vault` sets a deleted secret's name again at once, by
+  recovering the deleted secret and setting the new value over it, where
+  Key Vault refused the name for up to 90 days. Its identity needs the
+  recover permission on secrets
+  ([#205](https://github.com/augentic/omnia-backends/issues/205)).
+- `omnia-azure-vault` answers Key Vault's failures as `invalid`, `denied` or
+  `unavailable`, where each was `other`. So a guest built on `omnia-sdk`
+  answers `502` while Key Vault throttles it or is down
+  ([#205](https://github.com/augentic/omnia-backends/issues/205)).
+- `omnia-azure-vault` stores a 63-character name in a locker of any length.
+  Key Vault refused one in a locker of 29 or more characters, and every name
+  in a locker of 91 or more
+  ([#205](https://github.com/augentic/omnia-backends/issues/205)).
 
 ### Security
 
@@ -191,6 +214,12 @@ Pairs with omnia 0.39.x.
   could also read, write and delete the documents in any table of the
   storage account, another application's included, and create tables there
   ([#209](https://github.com/augentic/omnia-backends/issues/209)).
+- `omnia-azure-vault` keeps every locker's secrets apart. Key Vault ignores
+  letter case in names, and every release up to 0.32.1 gave some lockers'
+  secrets names that differed in case alone, such as `Gx`'s and `ax`'s. A
+  guest that opened one locker read, overwrote and deleted the other's
+  secrets, even another deployment's sharing the vault
+  ([#205](https://github.com/augentic/omnia-backends/issues/205)).
 
 ---
 

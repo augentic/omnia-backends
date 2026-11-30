@@ -16,7 +16,7 @@ use tracing::instrument;
 /// Azure Key Vault secrets backend client.
 #[derive(Clone)]
 pub struct Client {
-    key_vault: Option<Arc<SecretClient>>,
+    key_vault: Arc<SecretClient>,
     lockers: Arc<HashSet<String>>,
 }
 
@@ -44,20 +44,12 @@ impl Connect for Client {
         };
         tracing::info!("connected to azure api");
 
-        let Some(url) = &options.keyvault_url else {
-            tracing::info!("no azure keyvault url provided");
-            return Ok(Self {
-                key_vault: None,
-                lockers,
-            });
-        };
-
-        let client = SecretClient::new(url, Arc::clone(&credential), None)
+        let client = SecretClient::new(&options.keyvault_url, Arc::clone(&credential), None)
             .context("failed to connect to azure keyvault")?;
         tracing::info!("connected to azure keyvault");
 
         Ok(Self {
-            key_vault: Some(Arc::new(client)),
+            key_vault: Arc::new(client),
             lockers,
         })
     }
@@ -70,9 +62,9 @@ pub struct ConnectOptions {
     /// Optional service principal credentials (falls back to developer tools).
     #[env(nested)]
     pub credential: Option<CredentialOptions>,
-    /// Key Vault URL. When absent, the vault is disabled.
+    /// Key Vault URL, such as `https://<vault>.vault.azure.net`.
     #[env(from = "AZURE_KEYVAULT_URL")]
-    pub keyvault_url: Option<String>,
+    pub keyvault_url: String,
     /// Lockers a guest may open, comma-separated.
     #[env(from = "VAULT_LOCKERS", default = "default", with = omnia::env::list)]
     pub lockers: Vec<String>,

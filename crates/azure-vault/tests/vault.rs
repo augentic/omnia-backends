@@ -1,7 +1,7 @@
-//! Opening a locker on the Azure Key Vault backend: which lockers
-//! [`VaultClient::open_locker`] serves, and which names
-//! [`Client::connect_with`] refuses to declare. No vault is needed, so the
-//! suite runs in CI.
+//! Connecting to the Azure Key Vault backend and opening a locker: what
+//! loading [`ConnectOptions`] refuses, which names [`Client::connect_with`]
+//! refuses to declare, and which lockers [`VaultClient::open_locker`] serves.
+//! No vault is needed, so the suite runs in CI.
 
 use anyhow::Result;
 use omnia::Connect as _;
@@ -20,6 +20,12 @@ async fn connect(lockers: Option<&str>) -> Result<Client> {
         _ => None,
     })?;
     Client::connect_with(options).await
+}
+
+#[test]
+fn no_vault_url() {
+    let err = ConnectOptions::load_from(|_| None).expect_err("options without a vault URL load");
+    assert!(format!("{err:#}").contains("AZURE_KEYVAULT_URL"), "{err:#}");
 }
 
 #[tokio::test]

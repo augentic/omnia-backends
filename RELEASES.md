@@ -18,6 +18,13 @@ Pairs with omnia 0.39.x.
     digits, `_` and `-`, and on a table name Azure refuses;
   - `omnia-azure-vault`'s `ConnectOptions` gains `lockers`, and
     `omnia-azure-table`'s gains `collections`.
+- `omnia-azure-table` reads a nested object or array back as the value it
+  stored, where it returned a string of its JSON, for documents written from
+  this release on
+  ([#204](https://github.com/augentic/omnia-backends/issues/204)):
+  - it stores fields named `PartitionKey`, `RowKey` and `Timestamp`, which it
+    dropped, and a filter on one compares the document's field;
+  - it refuses a field name starting with `_omnia` as `invalid`.
 - `omnia-azure-vault` requires `AZURE_KEYVAULT_URL`, where an unset one
   started a backend that failed to open every locker, and
   `ConnectOptions::keyvault_url` is a `String`

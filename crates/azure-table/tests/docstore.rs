@@ -1,6 +1,8 @@
-//! Naming a collection on the Azure Table backend: which tables a
-//! [`DocStoreClient`] call reaches, and which names [`Client::connect_with`]
-//! refuses to declare. No storage account is needed, so the suite runs in CI.
+//! What the Azure Table backend refuses before a request is sent: which
+//! tables a [`DocStoreClient`] call reaches, which names
+//! [`Client::connect_with`] refuses to declare, and which field names a
+//! document may not use. No storage account is needed, so the suite runs in
+//! CI.
 
 use anyhow::Result;
 use omnia::Connect as _;
@@ -60,4 +62,16 @@ async fn declared() {
         let err = connect(Some(name)).await.expect_err("must refuse");
         assert!(err.to_string().contains("table name"), "`{name}`: {err}");
     }
+}
+
+#[tokio::test]
+async fn reserved_name() {
+    let client = connect(None).await.expect("connect");
+    let doc = Document {
+        id: "doc".to_owned(),
+        data: br#"{"_omnia_json": "x"}"#.to_vec(),
+    };
+    let err = client.put("default".to_owned(), doc).await.expect_err("put");
+    let refused = matches!(err.downcast_ref::<Error>(), Some(Error::Invalid(_)));
+    assert!(refused, "{err:#}");
 }

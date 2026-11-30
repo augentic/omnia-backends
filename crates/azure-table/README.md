@@ -5,7 +5,7 @@
 
 Azure Table Storage backend for the Omnia WASI runtime, serving `omnia:docstore` through `omnia-wasi-docstore`'s `DocStoreClient`.
 
-Azure Table Storage is a `NoSQL` key-value store. This crate maps the document store model onto Azure Table entities: top-level JSON fields are flattened into entity properties so that server-side `OData` `$filter` queries work, while nested objects are serialized as JSON string properties.
+Azure Table Storage is a `NoSQL` key-value store. This crate maps the document store model onto Azure Table entities: top-level JSON fields are flattened into entity properties so that server-side `OData` `$filter` queries work, while a nested object or array is stored as a string of its JSON and read back as the value.
 
 MSRV: Rust 1.100
 
@@ -92,11 +92,35 @@ the type from the JSON representation alone.
 | floating point | `Edm.Double` | Yes |
 | string | `Edm.String` | No (inferred) |
 | `null` | (skipped) | N/A |
-| array / object | `Edm.String` (JSON-serialized) | No |
+| array / object | `Edm.String` (JSON-serialized), read back as the value | No |
 
 `Edm.DateTime`, `Edm.Guid`, and `Edm.Binary` require the document to include
 explicit `@odata.type` annotations — the crate does not attempt to guess these
 from string values.
+
+The entity's `_omnia_json` property lists the fields stored as JSON, so a
+string the guest wrote is never mistaken for one. A field named
+`PartitionKey`, `RowKey`, or `Timestamp` is stored as `_omnia_PartitionKey`,
+`_omnia_RowKey`, or `_omnia_Timestamp`, and reads back, and filters, under its
+own name.
+
+## Limits
+
+Azure Table refuses a document past one of its
+[limits](https://learn.microsoft.com/en-us/rest/api/storageservices/understanding-the-table-service-data-model),
+and the call fails with `invalid`:
+
+- A text value, or a nested value's JSON, holds at most 65,536 bytes as
+  UTF-16, which is 32,768 ASCII characters.
+- A document holds at most 252 fields that aren't `null`, or 251 when one is
+  nested, since `_omnia_json` takes a place.
+- A field name holds at most 255 characters.
+
+The backend reserves field names starting with `_omnia`. A document with one
+fails with `invalid`, and a filter on one with `unsupported`.
+
+A document written by an earlier release has no `_omnia_json`, so its nested
+values read back as strings until it is written again.
 
 ## Supported Operations
 
@@ -138,9 +162,9 @@ A failure reaches the guest as one of the `omnia:docstore` error kinds.
 | Kind | Failure |
 |------|---------|
 | `not-found` | A collection whose table `DOCSTORE_COLLECTIONS` does not declare |
-| `invalid` | A malformed collection or id; a body that is not a JSON object; or a request the service refuses with `400` or `413` |
+| `invalid` | A malformed collection or id; a body that is not a JSON object; a field name starting with `_omnia`; or a request the service refuses with `400` or `413` |
 | `denied` | A request the service refuses with `401` or `403` |
-| `unsupported` | A query feature in the table above, or an integer beyond the `Edm.Int64` range |
+| `unsupported` | A query feature in the table above, a filter on a field starting with `_omnia`, or an integer beyond the `Edm.Int64` range |
 | `unavailable` | A table still being deleted, a `408`, `429`, or `5xx`, or a connection that fails or times out |
 | `other` | Anything else |
 
@@ -198,6 +222,9 @@ client.ensure_table("mytable").await?;
 
 - `docstore_document_db` runs the `omnia_test::contract::document` rows from a
   real guest.
+- `portable_body` reads back a body holding nested values and fields named
+  `PartitionKey`, `RowKey`, and `Timestamp`, by `get` and by a query on
+  `Timestamp`.
 - The other tests cover what no guest row reaches: composite ids, `Edm` type
   fidelity, server-side filters with continuation paging, insert outcomes,
   and the shapes refused as `unsupported` or `invalid`.

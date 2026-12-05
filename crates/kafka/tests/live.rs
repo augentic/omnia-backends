@@ -117,7 +117,7 @@ fn keyed_message(payload: &str, metadata: &[(&str, &str)]) -> Message {
     let mut message = Message::new(payload.as_bytes().to_vec());
     let mut md = Metadata::new();
     for (k, v) in metadata {
-        md.inner.insert((*k).to_owned(), (*v).to_owned());
+        md.insert((*k).to_owned(), (*v).to_owned());
     }
     message.metadata = Some(md);
     message

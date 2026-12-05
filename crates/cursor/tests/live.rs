@@ -15,8 +15,8 @@ use omnia::Connect as _;
 use omnia::wasmtime::component::Resource;
 use omnia_cursor::{Client, ConnectOptions};
 use omnia_wasi_model::{
-    Answer, Budget, Exhausted, Format, Function, Grants, Location, Message, ModelClient as _,
-    Request, Role, Schema, Tool, WorkerGrant, WorkspaceGrant,
+    Answer, Budget, Exhausted, Format, Grants, Location, Message, ModelClient as _, Request, Role,
+    Schema, Tool, WorkerGrant, WorkspaceGrant,
 };
 use serde_json::{Value, json};
 use support::{CHECK_WORD, TOOL_SENTINEL, checking_tool_host, lending_tool_host, no_tool_host};
@@ -308,11 +308,11 @@ fn tool_request() -> Request {
             })
             .to_string(),
         }),
-        tools: vec![Tool::Function(Function {
+        tools: vec![Tool {
             name: "lookup".to_owned(),
             description: Some("Return the project secret token.".to_owned()),
-            parameters: json!({ "type": "object", "properties": {} }).to_string(),
-        })],
+            input_schema: json!({ "type": "object", "properties": {} }).to_string(),
+        }],
         grants: Grants { workspace: None },
         check: false,
     }

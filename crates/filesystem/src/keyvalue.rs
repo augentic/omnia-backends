@@ -1,8 +1,10 @@
 //! `omnia:keyvalue` backed by a local directory tree.
 //!
-//! Writes are atomic and serialized per key. A value file holds only the
-//! caller's bytes, and an entry's revision is a digest of them. An entry's
-//! deadline lives at the same path in a parallel `keyvalue-ttl` tree.
+//! Writes are atomic and serialized per key, across the host processes on
+//! one machine, through a lock file in a parallel `keyvalue-lock` tree. Reads
+//! take no lock unless they remove an expired entry. A value file holds only
+//! the caller's bytes, and an entry's revision is a digest of them. An
+//! entry's deadline lives at the same path in a parallel `keyvalue-ttl` tree.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write as _};
@@ -16,7 +18,7 @@ use omnia_wasi_keyvalue::{
     Bucket, Entry, Error, FutureResult, KeyValueClient, Lifetime, Precondition, Revision,
 };
 
-use crate::{Client, blocking, collect, segment_ok};
+use crate::{Client, blocking, collect, lock, segment_ok};
 
 type KeyLocks = Arc<Mutex<HashMap<String, Weak<Mutex<()>>>>>;
 pub type LockRegistry = Arc<Mutex<HashMap<String, KeyLocks>>>;
@@ -31,6 +33,7 @@ impl KeyValueClient for Client {
 
         let dir = self.root.join("keyvalue").join(&identifier);
         let ttl_dir = self.root.join("keyvalue-ttl").join(&identifier);
+        let lock_dir = self.root.join("keyvalue-lock").join(&identifier);
         let locks = {
             let mut buckets = self.locks.lock().expect("bucket lock registry poisoned");
             Arc::clone(buckets.entry(identifier.clone()).or_default())
@@ -44,6 +47,7 @@ impl KeyValueClient for Client {
                 name: identifier,
                 dir,
                 ttl_dir,
+                lock_dir,
                 locks,
             }) as Arc<dyn Bucket>)
         })
@@ -66,10 +70,22 @@ struct FsBucket {
     name: String,
     dir: PathBuf,
     ttl_dir: PathBuf,
+    lock_dir: PathBuf,
     locks: KeyLocks,
 }
 
 impl FsBucket {
+    // Runs `task` holding the key's in-memory lock, then its lock file. The
+    // in-memory lock keeps one process's guarantee where a network
+    // filesystem emulates file locks per process.
+    fn exclusive<T>(&self, key: &str, task: impl FnOnce() -> Result<T>) -> Result<T> {
+        key_path(&self.dir, key)?;
+        let lock = self.key_lock(key);
+        let _guard = lock.lock().expect("key lock poisoned");
+        let _file = lock::exclusive(&self.lock_dir, key)?;
+        task()
+    }
+
     fn key_lock(&self, key: &str) -> Arc<Mutex<()>> {
         let mut locks = self.locks.lock().expect("key lock registry poisoned");
         if let Some(existing) = locks.get(key).and_then(Weak::upgrade) {
@@ -81,7 +97,24 @@ impl FsBucket {
         lock
     }
 
-    // The caller holds the key's lock.
+    // The entry's value, read without a lock unless its deadline has passed.
+    fn current(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        if self.expired(key)? {
+            return self.exclusive(key, || self.read_live(key));
+        }
+        read(&key_path(&self.dir, key)?, key)
+    }
+
+    // Whether the entry is stored, checked without a lock unless its deadline
+    // has passed.
+    fn present(&self, key: &str) -> Result<bool> {
+        if self.expired(key)? {
+            return self.exclusive(key, || self.live(key));
+        }
+        Ok(key_path(&self.dir, key)?.is_file())
+    }
+
+    // The caller runs it under `exclusive`.
     fn read_live(&self, key: &str) -> Result<Option<Vec<u8>>> {
         let path = key_path(&self.dir, key)?;
         if self.expire(key)? {
@@ -90,20 +123,24 @@ impl FsBucket {
         read(&path, key)
     }
 
-    // The caller holds the key's lock.
+    // The caller runs it under `exclusive`.
     fn live(&self, key: &str) -> Result<bool> {
         let path = key_path(&self.dir, key)?;
         Ok(!self.expire(key)? && path.is_file())
     }
 
     // Removes an entry whose deadline has passed, reporting whether it did.
-    // The caller holds the key's lock.
+    // The caller runs it under `exclusive`.
     fn expire(&self, key: &str) -> Result<bool> {
-        let expired = self.deadline(key)?.is_some_and(|deadline| deadline <= now_millis());
+        let expired = self.expired(key)?;
         if expired {
             self.remove(key)?;
         }
         Ok(expired)
+    }
+
+    fn expired(&self, key: &str) -> Result<bool> {
+        Ok(self.deadline(key)?.is_some_and(|deadline| deadline <= now_millis()))
     }
 
     // An unreadable deadline keeps the entry rather than losing it.
@@ -132,12 +169,8 @@ impl Bucket for FsBucket {
     fn get(&self, key: String) -> FutureResult<Option<Entry>> {
         tracing::trace!("getting key: {key} from bucket: {}", self.name);
         let bucket = self.clone();
-        let lock = self.key_lock(&key);
 
-        on_disk(move || {
-            let _guard = lock.lock().expect("key lock poisoned");
-            Ok(bucket.read_live(&key)?.map(entry))
-        })
+        on_disk(move || Ok(bucket.current(&key)?.map(entry)))
     }
 
     fn set(
@@ -145,25 +178,24 @@ impl Bucket for FsBucket {
     ) -> FutureResult<std::result::Result<Revision, Option<Entry>>> {
         tracing::trace!("setting key: {key} in bucket: {}", self.name);
         let bucket = self.clone();
-        let lock = self.key_lock(&key);
 
         on_disk(move || {
-            let _guard = lock.lock().expect("key lock poisoned");
-
-            if let Some(when) = when {
-                let existing = bucket.read_live(&key)?;
-                if !when.holds(existing.as_deref().map(Revision::of).as_ref()) {
-                    return Ok(Err(existing.map(entry)));
+            bucket.exclusive(&key, || {
+                if let Some(when) = when {
+                    let existing = bucket.read_live(&key)?;
+                    if !when.holds(existing.as_deref().map(Revision::of).as_ref()) {
+                        return Ok(Err(existing.map(entry)));
+                    }
                 }
-            }
 
-            let (Lifetime::Keep(ttl) | Lifetime::Replace(ttl)) = lifetime;
-            let kept = matches!(lifetime, Lifetime::Keep(_)) && bucket.live(&key)?;
-            if !kept {
-                bucket.set_deadline(&key, deadline(ttl))?;
-            }
-            write(&bucket.dir, &key, &value)?;
-            Ok(Ok(Revision::of(&value)))
+                let (Lifetime::Keep(ttl) | Lifetime::Replace(ttl)) = lifetime;
+                let kept = matches!(lifetime, Lifetime::Keep(_)) && bucket.live(&key)?;
+                if !kept {
+                    bucket.set_deadline(&key, deadline(ttl))?;
+                }
+                write(&bucket.dir, &key, &value)?;
+                Ok(Ok(Revision::of(&value)))
+            })
         })
     }
 
@@ -172,31 +204,26 @@ impl Bucket for FsBucket {
     ) -> FutureResult<std::result::Result<(), Option<Entry>>> {
         tracing::trace!("deleting key: {key} from bucket: {}", self.name);
         let bucket = self.clone();
-        let lock = self.key_lock(&key);
 
         on_disk(move || {
-            let _guard = lock.lock().expect("key lock poisoned");
-
-            if let Some(when) = when {
-                let existing = bucket.read_live(&key)?;
-                if existing.as_deref().map(Revision::of) != Some(when) {
-                    return Ok(Err(existing.map(entry)));
+            bucket.exclusive(&key, || {
+                if let Some(when) = when {
+                    let existing = bucket.read_live(&key)?;
+                    if existing.as_deref().map(Revision::of) != Some(when) {
+                        return Ok(Err(existing.map(entry)));
+                    }
                 }
-            }
-            bucket.remove(&key)?;
-            Ok(Ok(()))
+                bucket.remove(&key)?;
+                Ok(Ok(()))
+            })
         })
     }
 
     fn exists(&self, key: String) -> FutureResult<bool> {
         tracing::trace!("checking existence of key: {key} in bucket: {}", self.name);
         let bucket = self.clone();
-        let lock = self.key_lock(&key);
 
-        on_disk(move || {
-            let _guard = lock.lock().expect("key lock poisoned");
-            bucket.live(&key)
-        })
+        on_disk(move || bucket.present(&key))
     }
 
     fn keys(&self) -> FutureResult<Vec<String>> {
@@ -206,12 +233,7 @@ impl Bucket for FsBucket {
         on_disk(move || {
             let mut live = Vec::new();
             for key in collect(&bucket.dir, "")? {
-                let Ok(path) = key_path(&bucket.dir, &key) else {
-                    continue;
-                };
-                let lock = bucket.key_lock(&key);
-                let _guard = lock.lock().expect("key lock poisoned");
-                if !bucket.expire(&key)? && path.is_file() {
+                if key_path(&bucket.dir, &key).is_ok() && bucket.present(&key)? {
                     live.push(key);
                 }
             }
@@ -222,18 +244,17 @@ impl Bucket for FsBucket {
     fn increment(&self, key: String, delta: i64, ttl: Option<Duration>) -> FutureResult<i64> {
         tracing::trace!("incrementing key: {key} in bucket: {}", self.name);
         let bucket = self.clone();
-        let lock = self.key_lock(&key);
 
         on_disk(move || {
-            let _guard = lock.lock().expect("key lock poisoned");
-
-            let existing = bucket.read_live(&key)?;
-            let incremented = add(&key, existing.as_deref(), delta)?;
-            if existing.is_none() {
-                bucket.set_deadline(&key, deadline(ttl))?;
-            }
-            write(&bucket.dir, &key, incremented.to_string().as_bytes())?;
-            Ok(incremented)
+            bucket.exclusive(&key, || {
+                let existing = bucket.read_live(&key)?;
+                let incremented = add(&key, existing.as_deref(), delta)?;
+                if existing.is_none() {
+                    bucket.set_deadline(&key, deadline(ttl))?;
+                }
+                write(&bucket.dir, &key, incremented.to_string().as_bytes())?;
+                Ok(incremented)
+            })
         })
     }
 }

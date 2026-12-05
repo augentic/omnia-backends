@@ -5,7 +5,10 @@
 //!
 //! - a write through a handle whose container was deleted since;
 //! - the names the backend refuses;
-//! - conditional writes racing through handles of one client;
+//! - conditional writes racing through handles of one client, through two
+//!   clients over one root, as two host processes are, and through names that
+//!   differ only in case;
+//! - a nested name after its parent's deletion;
 //! - an etag outliving the client that wrote it, and a file changed behind
 //!   the backend.
 //!
@@ -137,6 +140,78 @@ async fn conditional_contention() {
     for lost in written.iter().filter_map(|write| write.as_ref().err()) {
         assert_eq!(lost, &current, "a losing write reported another etag");
     }
+}
+
+// Two clients hold two in-memory lock registries, as two host processes do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn blobstore_cross_client() {
+    let root = TempDir::new().expect("tempdir");
+    let clients = [client(&root), client(&root)];
+    let seed = write(&snapshots(&clients[0]).await, "doc", b"seed").await;
+
+    let mut writes = JoinSet::new();
+    for i in 0..16_u8 {
+        let (client, seed) = (clients[usize::from(i % 2)].clone(), seed.clone());
+        writes.spawn(async move {
+            let container = client.get_container("snapshots".to_owned()).await?;
+            let when = Some(Precondition::Matches(seed));
+            container.write_data("doc".to_owned(), Bytes::from(vec![i]), when).await
+        });
+    }
+    let written = writes.join_all().await.into_iter().collect::<anyhow::Result<Vec<_>>>();
+    let written = written.expect("every write runs");
+
+    let landed: Vec<_> = written.iter().filter_map(|write| write.as_ref().ok()).collect();
+    assert_eq!(landed.len(), 1, "{written:?}");
+    for lost in written.iter().filter_map(|write| write.as_ref().err()) {
+        assert_eq!(lost.as_ref(), Some(landed[0]), "a losing write reported another etag");
+    }
+    let container = snapshots(&clients[1]).await;
+    let stored = container.get_data("doc".to_owned(), 0..u64::MAX).await.expect("get");
+    let stored = stored.expect("the object is stored");
+    assert_eq!(Etag::of(&stored), *landed[0], "the winner's bytes are the ones stored");
+}
+
+// macOS and Windows store names that differ only in case in one file, and a
+// macOS volume may be case-sensitive, so the test runs only where they collide.
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn case_variant_contention() {
+    let root = TempDir::new().expect("tempdir");
+    let container = snapshots(&client(&root)).await;
+    let seed = write(&container, "doc", b"seed").await;
+    if !root.path().join("blobstore").join("snapshots").join("DOC").is_file() {
+        return;
+    }
+
+    let mut writes = JoinSet::new();
+    for i in 0..16_u8 {
+        let (container, when) = (Arc::clone(&container), Some(Precondition::Matches(seed.clone())));
+        let name = if i % 2 == 0 { "doc" } else { "Doc" };
+        writes.spawn(async move {
+            container.write_data(name.to_owned(), Bytes::from(vec![i]), when).await
+        });
+    }
+    let written = writes.join_all().await.into_iter().collect::<anyhow::Result<Vec<_>>>();
+    let written = written.expect("every write runs");
+
+    let landed: Vec<_> = written.iter().filter_map(|write| write.as_ref().ok()).collect();
+    assert_eq!(landed.len(), 1, "{written:?}");
+    let stored = container.get_data("doc".to_owned(), 0..u64::MAX).await.expect("get");
+    let stored = stored.expect("the object is stored");
+    assert_eq!(Etag::of(&stored), *landed[0], "the winner's bytes are the ones stored");
+}
+
+#[tokio::test]
+async fn nested_after_delete() {
+    let root = TempDir::new().expect("tempdir");
+    let container = snapshots(&client(&root)).await;
+    write(&container, "a", b"parent").await;
+    let deleted = container.delete_object("a".to_owned(), None).await.expect("delete");
+    deleted.expect("an unconditional delete");
+
+    assert_eq!(write(&container, "a/b", b"child").await, Etag::of(b"child"));
+    assert_eq!(etag(&container, "a/b").await, Some(Etag::of(b"child")));
 }
 
 #[tokio::test]

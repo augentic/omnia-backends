@@ -1,11 +1,12 @@
 //! `wasi-blobstore` backed by a local directory tree.
 //!
 //! A container is a directory only `create_container` makes. Writes replace
-//! files atomically and are serialized per object across the containers one
-//! client opens. An object's etag is a SHA-256 digest of its bytes, recorded
-//! at the same path in a parallel `blobstore-etag` tree beside the file's size
-//! and modification time, and digested again once the file no longer matches
-//! them.
+//! files atomically and are serialized per object, across the host processes
+//! on one machine, through a lock file in a parallel `blobstore-lock` tree.
+//! Reads take no lock. An object's etag is a SHA-256 digest of its bytes,
+//! recorded at the same path in a parallel `blobstore-etag` tree beside the
+//! file's size and modification time, and digested again once the file no
+//! longer matches them.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -23,7 +24,7 @@ use omnia_wasi_blobstore::{
     missing_container,
 };
 
-use crate::{Client, blocking, collect, segment_ok};
+use crate::{Client, blocking, collect, lock, segment_ok};
 
 pub type ObjectLocks = Arc<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>>;
 
@@ -32,6 +33,7 @@ impl Client {
         FsContainer {
             dir: self.root.join("blobstore").join(&name),
             etags: self.root.join("blobstore-etag").join(&name),
+            lock_dir: self.root.join("blobstore-lock").join(&name),
             locks: Arc::clone(&self.objects),
             name,
         }
@@ -105,10 +107,22 @@ struct FsContainer {
     name: String,
     dir: PathBuf,
     etags: PathBuf,
+    lock_dir: PathBuf,
     locks: ObjectLocks,
 }
 
 impl FsContainer {
+    // Runs `task` on the object's path holding its in-memory lock, then its
+    // lock file. The in-memory lock keeps one process's guarantee where a
+    // network filesystem emulates file locks per process.
+    fn exclusive<T>(&self, name: &str, task: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+        let path = object_path(&self.dir, name)?;
+        let lock = self.object_lock(&path);
+        let _guard = lock.lock().expect("object lock poisoned");
+        let _file = lock::exclusive(&self.lock_dir, name)?;
+        task(&path)
+    }
+
     fn object_lock(&self, path: &Path) -> Arc<Mutex<()>> {
         let mut locks = self.locks.lock().expect("object lock registry poisoned");
         if let Some(existing) = locks.get(path).and_then(Weak::upgrade) {
@@ -250,36 +264,37 @@ impl Container for FsContainer {
             if !container.dir.is_dir() {
                 bail!(missing_container(&container.name));
             }
-            let path = object_path(&container.dir, &name)?;
-            let lock = container.object_lock(&path);
-            let _guard = lock.lock().expect("object lock poisoned");
 
-            if let Some(when) = when {
-                let current = container.stat(name.clone())?.map(|object| object.etag);
-                if !when.holds(current.as_ref()) {
-                    return Ok(Err(current));
+            container.exclusive(&name, |path| {
+                if let Some(when) = when {
+                    let current = container.stat(name.clone())?.map(|object| object.etag);
+                    if !when.holds(current.as_ref()) {
+                        return Ok(Err(current));
+                    }
                 }
-            }
 
-            // record the etag before the rename publishes the bytes, so a
-            // crash between the two leaves a record the old file fails
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("creating parents for object `{name}`"))?;
-            }
-            let mut temp = tempfile::NamedTempFile::new_in(&container.dir)
-                .with_context(|| format!("creating temp file for object `{name}`"))?;
-            temp.write_all(&data).with_context(|| format!("writing object `{name}`"))?;
-            temp.as_file().sync_all().with_context(|| format!("syncing object `{name}`"))?;
-            let etag = Etag::of(&data);
-            let meta =
-                temp.as_file().metadata().with_context(|| format!("reading object `{name}`"))?;
-            if let Some(stamp) = Stamp::of(&meta) {
-                container.record(&name, stamp, &etag)?;
-            }
+                // record the etag before the rename publishes the bytes, so a
+                // crash between the two leaves a record the old file fails
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .with_context(|| format!("creating parents for object `{name}`"))?;
+                }
+                let mut temp = tempfile::NamedTempFile::new_in(&container.dir)
+                    .with_context(|| format!("creating temp file for object `{name}`"))?;
+                temp.write_all(&data).with_context(|| format!("writing object `{name}`"))?;
+                temp.as_file().sync_all().with_context(|| format!("syncing object `{name}`"))?;
+                let etag = Etag::of(&data);
+                let meta = temp
+                    .as_file()
+                    .metadata()
+                    .with_context(|| format!("reading object `{name}`"))?;
+                if let Some(stamp) = Stamp::of(&meta) {
+                    container.record(&name, stamp, &etag)?;
+                }
 
-            temp.persist(&path).with_context(|| format!("persisting object `{name}`"))?;
-            Ok(Ok(etag))
+                temp.persist(path).with_context(|| format!("persisting object `{name}`"))?;
+                Ok(Ok(etag))
+            })
         })
     }
 
@@ -309,27 +324,25 @@ impl Container for FsContainer {
         let container = self.clone();
 
         blocking(move || {
-            let path = object_path(&container.dir, &name)?;
-            let lock = container.object_lock(&path);
-            let _guard = lock.lock().expect("object lock poisoned");
-
-            if let Some(when) = when {
-                let current = container.stat(name.clone())?.map(|object| object.etag);
-                if current.as_ref() != Some(&when) {
-                    return Ok(Err(current));
-                }
-            }
-
-            for path in [path, object_path(&container.etags, &name)?] {
-                match std::fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                    Err(err) => {
-                        return Err(err).with_context(|| format!("deleting object `{name}`"));
+            container.exclusive(&name, |path| {
+                if let Some(when) = when {
+                    let current = container.stat(name.clone())?.map(|object| object.etag);
+                    if current.as_ref() != Some(&when) {
+                        return Ok(Err(current));
                     }
                 }
-            }
-            Ok(Ok(()))
+
+                for path in [path.to_path_buf(), object_path(&container.etags, &name)?] {
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                        Err(err) => {
+                            return Err(err).with_context(|| format!("deleting object `{name}`"));
+                        }
+                    }
+                }
+                Ok(Ok(()))
+            })
         })
     }
 

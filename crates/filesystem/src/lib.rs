@@ -2,6 +2,7 @@
 
 mod blobstore;
 mod keyvalue;
+mod lock;
 
 use std::collections::HashSet;
 use std::fs;

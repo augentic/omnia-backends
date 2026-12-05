@@ -4,8 +4,9 @@ Filesystem provider for `omnia:blobstore` and `wasi:keyvalue`: durable,
 local, network-free storage over one shared root directory — the
 local-first counterpart to the network-service backends (Azure Blob, Redis,
 MongoDB, NATS). One `Client` serves both surfaces from disjoint subtrees of
-the root (`blobstore/` with its `blobstore-etag/` digests, and `keyvalue/`
-with its `keyvalue-ttl/` deadlines),
+the root (`blobstore/` with its `blobstore-etag/` digests and
+`blobstore-lock/` lock files, and `keyvalue/` with its `keyvalue-ttl/`
+deadlines and `keyvalue-lock/` lock files),
 so same-named containers and buckets never collide. A local package store for the plugin loader is
 omnia's own `FsStore`, named by the deployment's `plugins.store`, not a
 backend.
@@ -33,12 +34,13 @@ backend.
     backend, is digested again and replaced.
   - A read never fails for want of a record: where `blobstore-etag/` cannot
     be written, as on a read-only mount, the digest is computed on every read.
-- Every write and delete serializes on a per-object lock shared by every
-  container handle opened from one client, so both preconditions are
-  checked and applied as one step. One whose precondition fails returns the
-  current etag.
-- Scope: the lock serializes writers within one host process, as on the
-  key-value side.
+- Every write and delete serializes per object across the host processes
+  on one machine, so both preconditions are checked and applied as one step.
+  One whose precondition fails returns the current etag. Names that differ
+  only in ASCII letter case share a lock. Reads take no lock.
+- Scope: writers are serialized across host processes on one machine,
+  through a file lock. Network filesystems are out of scope, since a file
+  lock there may hold on one machine only, or be refused.
 
 ## Keyvalue
 
@@ -59,15 +61,17 @@ backend.
     keeps it applies the TTL only to an entry it creates. An update keeps
     the time the entry has left.
   - `increment` applies its TTL only to an entry it creates.
-- Every call on a key serializes on a per-key lock shared by every bucket
-  handle opened from one client, so a `set` or `delete` conditioned on a
+- Every `set`, `delete` and `increment` serializes per key across the host
+  processes on one machine, so a `set` or `delete` conditioned on a
   revision, or on the key being absent, is checked and applied as one step.
-  One whose condition fails returns the entry it found.
+  One whose condition fails returns the entry it found. Keys that differ
+  only in ASCII letter case share a lock. A read takes no lock unless it
+  removes an expired entry, so reads work on a read-only root.
 - A counter is decimal text, as Redis keeps one, and incrementing any other
   value, or past the `i64` range, fails with `invalid`.
 - A permission-denied I/O error is `denied`. Anything else is `other`.
-- Scope: the lock serializes writers within one host process; a single
-  process owns the root (the same assumption the blobstore makes).
+- Scope: writers are serialized across host processes on one machine, as
+  on the blobstore side. Network filesystems are out of scope.
 
 ## Configuration
 
@@ -110,7 +114,14 @@ cover what no guest reaches:
 
 - a write through a stale container handle, and the names the backend refuses;
 - `conditional_contention`, 16 conditional writes racing through handles of
-  one client, of which one lands;
+  one client, of which one lands, and `blobstore_cross_client`, the same
+  through two clients over one root, as two host processes are;
+- `keyvalue_cross_client` and `increment_cross_client`, conditional writes
+  and increments racing through two clients over one root;
+- `case_variant_contention`, in both suites, conditional writes racing
+  through names that differ only in case, on macOS and Windows;
+- `nested_after_delete`, a nested name written after its parent was deleted,
+  and `read_only_root`, reads on a root made read-only;
 - `reopen`, an etag that still holds in a second client over the same root;
 - `external_write`, a same-size edit behind the backend that changes the etag.
 

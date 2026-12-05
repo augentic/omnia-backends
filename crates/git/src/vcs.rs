@@ -21,7 +21,7 @@ use anyhow::{Context as _, Result};
 use futures::FutureExt as _;
 use omnia::{FutureResult, Grants};
 use omnia_wasi_vcs::{
-    Change, ChangeKind, CloneOptions, Entry, Error, Merged, Place, Rule, VcsClient,
+    Change, ChangeKind, CloneOptions, Error, LogEntry, Merged, Place, Rule, VcsClient,
 };
 use tempfile::TempDir;
 use tokio::process::Command;
@@ -103,7 +103,7 @@ impl VcsClient for Client {
         .boxed()
     }
 
-    fn log(&self, repo: Place, revision: String, base: String) -> FutureResult<Vec<Entry>> {
+    fn log(&self, repo: Place, revision: String, base: String) -> FutureResult<Vec<LogEntry>> {
         tracing::trace!("reading {base}..{revision} in {}", repo.path().display());
         let client = self.call();
         async move {
@@ -1044,11 +1044,11 @@ fn display_path(place: &Place) -> String {
 
 // One entry per `-z` record of `log --format=%H%x1f%B`: the id, then the
 // message as sealed, without the newline git ends a message with.
-fn entries(output: &str) -> Vec<Entry> {
+fn entries(output: &str) -> Vec<LogEntry> {
     output
         .split('\0')
         .filter_map(|record| record.split_once('\x1f'))
-        .map(|(id, message)| Entry {
+        .map(|(id, message)| LogEntry {
             id: id.to_owned(),
             message: message.trim_end_matches('\n').to_owned(),
         })

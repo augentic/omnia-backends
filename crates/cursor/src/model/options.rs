@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result};
 use omnia_sandbox::{Access, Session};
-use omnia_wasi_model::{Format, Request, Tool};
+use omnia_wasi_model::{Format, Request};
 use serde_json::Value;
 
 use crate::protocol::{
@@ -67,15 +67,14 @@ fn agent_options(
     request: &Request, cwd: &str, access: Access, model: &str, api_key: &str,
 ) -> Result<AgentOptions> {
     let mut custom_tools = BTreeMap::new();
-    for Tool::Function(function) in &request.tools {
-        let input_schema: Value =
-            serde_json::from_str(&function.parameters).with_context(|| {
-                format!("function tool `{}` parameters is not valid JSON", function.name)
-            })?;
+    for tool in &request.tools {
+        let input_schema: Value = serde_json::from_str(&tool.input_schema).with_context(|| {
+            format!("function tool `{}` input-schema is not valid JSON", tool.name)
+        })?;
         custom_tools.insert(
-            function.name.clone(),
+            tool.name.clone(),
             CustomToolDefinition {
-                description: function.description.clone(),
+                description: tool.description.clone(),
                 input_schema,
             },
         );

@@ -26,8 +26,8 @@ use omnia::wasmtime::component::Resource;
 use omnia::{Connect as _, FutureResult};
 use omnia_genai::{Client, ConnectOptions};
 use omnia_wasi_model::{
-    Answer, Budget, DirEntry, Exhausted, Format, Function, Grants, Lend, Location, Message,
-    ModelClient as _, Request, Role, Tool, ToolHost, WorkerGrant, WorkspaceGrant,
+    Answer, Budget, DirEntry, Exhausted, Format, Grants, Lend, Location, Message, ModelClient as _,
+    Request, Role, Tool, ToolHost, WorkerGrant, WorkspaceGrant,
 };
 use serde_json::Value;
 
@@ -87,10 +87,10 @@ fn lookup_request() -> Request {
         }],
         generation: None,
         format: Format::Json,
-        tools: vec![Tool::Function(Function {
+        tools: vec![Tool {
             name: "lookup".to_owned(),
             description: Some("Look up a value by name and return its contents.".to_owned()),
-            parameters: r#"{
+            input_schema: r#"{
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "The value to look up." }
@@ -99,7 +99,7 @@ fn lookup_request() -> Request {
                 "additionalProperties": false
             }"#
             .to_owned(),
-        })],
+        }],
         grants: Grants { workspace: None },
         check: false,
     }

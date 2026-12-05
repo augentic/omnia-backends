@@ -177,7 +177,7 @@ impl Repo<'_> {
 }
 
 fn rule_for(path: &str, rules: &[Rule]) -> Option<Strategy> {
-    rules.iter().find(|rule| matches(&rule.paths, path)).map(|rule| rule.strategy)
+    rules.iter().find(|rule| matches(&rule.pattern, path)).map(|rule| rule.strategy)
 }
 
 // A glob over root-relative paths, in gitignore's reading: a pattern with no

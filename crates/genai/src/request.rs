@@ -6,7 +6,7 @@ use genai::chat::{
 };
 use jsonschema::Validator;
 use omnia_sandbox::Access;
-use omnia_wasi_model::{Effort, Error, Format, Function, Request, Role, Tool as ModelTool};
+use omnia_wasi_model::{Effort, Error, Format, Request, Role, Tool as ModelTool};
 use serde_json::Value;
 
 use crate::tools::{SHELL_TOOL, workspace_tools};
@@ -85,11 +85,11 @@ fn chat_request(request: &Request, access: Access) -> Result<ChatRequest> {
 
     // the declared tools first, then the workspace's
     let mut tools: Vec<Tool> = Vec::new();
-    for ModelTool::Function(function) in &request.tools {
-        if function.name == SHELL_TOOL {
+    for tool in &request.tools {
+        if tool.name == SHELL_TOOL {
             bail!(Error::Invalid(format!("tool `{SHELL_TOOL}` is reserved by the backend")));
         }
-        tools.push(function_tool(function)?);
+        tools.push(function_tool(tool)?);
     }
     tools.extend(workspace_tools(access));
     if !tools.is_empty() {
@@ -99,15 +99,15 @@ fn chat_request(request: &Request, access: Access) -> Result<ChatRequest> {
     Ok(chat)
 }
 
-fn function_tool(function: &Function) -> Result<Tool> {
-    let schema: Value = serde_json::from_str(&function.parameters).map_err(|error| {
+fn function_tool(declared: &ModelTool) -> Result<Tool> {
+    let schema: Value = serde_json::from_str(&declared.input_schema).map_err(|error| {
         Error::Invalid(format!(
-            "function tool `{}` parameters is not valid JSON: {error}",
-            function.name
+            "function tool `{}` input-schema is not valid JSON: {error}",
+            declared.name
         ))
     })?;
-    let mut tool = Tool::new(function.name.clone()).with_schema(schema);
-    tool.description.clone_from(&function.description);
+    let mut tool = Tool::new(declared.name.clone()).with_schema(schema);
+    tool.description.clone_from(&declared.description);
     Ok(tool)
 }
 
@@ -132,8 +132,8 @@ fn chat_options(
         if let Some(top_p) = generation.top_p {
             options = options.with_top_p(f64::from(top_p));
         }
-        if !generation.stop.is_empty() {
-            options = options.with_stop_sequences(generation.stop.clone());
+        if !generation.stop_sequences.is_empty() {
+            options = options.with_stop_sequences(generation.stop_sequences.clone());
         }
         if let Some(seed) = generation.seed {
             options = options.with_seed(seed);

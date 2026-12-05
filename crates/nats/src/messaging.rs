@@ -6,9 +6,7 @@ use anyhow::{Context, anyhow};
 use futures::future::FutureExt;
 use futures::stream::{self, StreamExt};
 use omnia::FutureResult;
-use omnia_wasi_messaging::{
-    Endpoint, Handler, Message, MessagingClient, Metadata, Reply, dispatch,
-};
+use omnia_wasi_messaging::{Endpoint, Handler, Message, MessagingClient, Metadata, dispatch};
 
 use crate::Client;
 
@@ -95,19 +93,19 @@ fn from_nats(msg: async_nats::Message, prefix: &str) -> Option<Message> {
             let v_str = v.iter().map(ToString::to_string).collect::<Vec<String>>().join(", ");
             md.insert(k.to_string(), v_str);
         }
-        Metadata { inner: md }
+        md
     });
 
     let mut message = Message::new(msg.payload.to_vec());
     message.topic = topic;
     message.metadata = metadata;
-    message.reply = msg.reply.map(|r| Reply { topic: r.to_string() });
+    message.reply = msg.reply.map(|r| r.to_string());
     Some(message)
 }
 
 fn nats_headers(metadata: &Metadata) -> async_nats::HeaderMap {
     let mut headers = async_nats::HeaderMap::new();
-    for (k, v) in metadata.iter() {
+    for (k, v) in metadata {
         headers.insert(k.as_str(), v.as_str());
     }
     headers

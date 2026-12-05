@@ -4,7 +4,9 @@
 //!
 //! - deadlines surviving a reopen;
 //! - a bucket's tree kept apart from a same-named container's;
-//! - CAS and counters under contention;
+//! - CAS and counters under contention, through one client and through two
+//!   clients over one root, as two host processes are;
+//! - a nested key after its parent's deletion, and reads on a read-only root;
 //! - the kinds a bad key, a bad counter, or a bad declaration fails with.
 //!
 //! No service, so it runs in CI.
@@ -152,6 +154,134 @@ async fn increment_contention() {
     assert_eq!(observed, (1..=32).collect::<Vec<i64>>(), "every increment lands exactly once");
 
     assert_eq!(value(&bucket, "counter").await, Some(b"32".to_vec()), "a decimal counter");
+}
+
+// Two clients hold two in-memory lock registries, as two host processes do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn keyvalue_cross_client() {
+    let root = TempDir::new().expect("tempdir");
+    let buckets = [default(&open(&root)).await, default(&open(&root)).await];
+    put(&buckets[0], "pointer", b"seed", None).await;
+    let seed = buckets[0].get("pointer".to_owned()).await.expect("get").expect("seeded").revision;
+
+    let mut attempts = tokio::task::JoinSet::new();
+    for i in 0..16_u8 {
+        let bucket = Arc::clone(&buckets[usize::from(i % 2)]);
+        let matching = Precondition::Matches(seed.clone());
+        attempts.spawn(async move {
+            let written =
+                bucket.set("pointer".to_owned(), vec![i], Lifetime::Keep(None), Some(matching));
+            (i, written.await.expect("set"))
+        });
+    }
+    let results = attempts.join_all().await;
+
+    let winners: Vec<u8> = results.iter().filter(|(_, set)| set.is_ok()).map(|(i, _)| *i).collect();
+    assert_eq!(winners.len(), 1, "exactly one write wins: {results:?}");
+    let winner = vec![winners[0]];
+    for (i, set) in &results {
+        if let Err(found) = set {
+            let found = found.as_ref().map(|entry| &entry.value);
+            assert_eq!(found, Some(&winner), "write {i} lost to another entry");
+        }
+    }
+    assert_eq!(value(&buckets[1], "pointer").await, Some(winner));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn increment_cross_client() {
+    let root = TempDir::new().expect("tempdir");
+    let buckets = [default(&open(&root)).await, default(&open(&root)).await];
+
+    let mut tasks = tokio::task::JoinSet::new();
+    for i in 0..16 {
+        let bucket = Arc::clone(&buckets[i % 2]);
+        tasks.spawn(async move {
+            bucket.increment("counter".to_owned(), 1, None).await.expect("increment")
+        });
+    }
+    let mut observed = tasks.join_all().await;
+    observed.sort_unstable();
+    assert_eq!(observed, (1..=16).collect::<Vec<i64>>(), "every increment lands exactly once");
+
+    assert_eq!(value(&buckets[0], "counter").await, Some(b"16".to_vec()));
+}
+
+// macOS and Windows store keys that differ only in case in one file, and a
+// macOS volume may be case-sensitive, so the test runs only where they collide.
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn case_variant_contention() {
+    let root = TempDir::new().expect("tempdir");
+    let bucket = default(&open(&root)).await;
+    put(&bucket, "pointer", b"seed", None).await;
+    if !root.path().join("keyvalue").join("default").join("POINTER").is_file() {
+        return;
+    }
+    let seed = bucket.get("pointer".to_owned()).await.expect("get").expect("seeded").revision;
+
+    let mut attempts = tokio::task::JoinSet::new();
+    for i in 0..16_u8 {
+        let (bucket, matching) = (Arc::clone(&bucket), Precondition::Matches(seed.clone()));
+        let key = if i % 2 == 0 { "pointer" } else { "Pointer" };
+        attempts.spawn(async move {
+            let written = bucket.set(key.to_owned(), vec![i], Lifetime::Keep(None), Some(matching));
+            (i, written.await.expect("set").is_ok())
+        });
+    }
+    let results = attempts.join_all().await;
+
+    let winners: Vec<u8> = results.iter().filter(|(_, won)| *won).map(|(i, _)| *i).collect();
+    assert_eq!(winners.len(), 1, "exactly one write wins: {results:?}");
+    assert_eq!(value(&bucket, "pointer").await, Some(vec![winners[0]]));
+}
+
+#[tokio::test]
+async fn nested_after_delete() {
+    let root = TempDir::new().expect("tempdir");
+    let bucket = default(&open(&root)).await;
+    put(&bucket, "a", b"parent", None).await;
+    bucket.delete("a".to_owned(), None).await.expect("delete").expect("an unconditioned delete");
+
+    put(&bucket, "a/b", b"child", None).await;
+    assert_eq!(value(&bucket, "a/b").await, Some(b"child".to_vec()));
+}
+
+// Making only the root read-only would leave the lock file the setup write
+// made under a writable folder, so every folder and file is made read-only.
+// Run as root, the permissions are not enforced and the test cannot fail.
+#[cfg(unix)]
+#[tokio::test]
+async fn read_only_root() {
+    let root = TempDir::new().expect("tempdir");
+    let bucket = default(&open(&root)).await;
+    put(&bucket, "entry", b"kept", None).await;
+
+    set_modes(root.path(), 0o555, 0o444);
+    let got = bucket.get("entry".to_owned()).await;
+    let exists = bucket.exists("entry".to_owned()).await;
+    let keys = bucket.keys().await;
+    set_modes(root.path(), 0o755, 0o644);
+
+    assert_eq!(got.expect("get").map(|entry| entry.value), Some(b"kept".to_vec()));
+    assert!(exists.expect("exists"));
+    assert_eq!(keys.expect("keys"), ["entry"]);
+}
+
+#[cfg(unix)]
+fn set_modes(dir: &std::path::Path, dir_mode: u32, file_mode: u32) {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for entry in fs::read_dir(dir).expect("read dir") {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            set_modes(&path, dir_mode, file_mode);
+        } else {
+            fs::set_permissions(&path, Permissions::from_mode(file_mode)).expect("set file mode");
+        }
+    }
+    fs::set_permissions(dir, Permissions::from_mode(dir_mode)).expect("set dir mode");
 }
 
 #[tokio::test]

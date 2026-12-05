@@ -238,6 +238,12 @@ Pairs with omnia 0.39.x.
 - `omnia-git` kills every process a cancelled call started, where it killed
   git alone and left the ssh client or credential helper git started
   running ([#201](https://github.com/augentic/omnia-backends/issues/201)).
+- `omnia-filesystem` holds a conditional write, a delete or an increment
+  across the host processes on one machine that share a root, and between
+  names that differ only in letter case, where two could both win one
+  revision or etag. A host on 0.32 or earlier sharing the root takes no
+  file lock
+  ([#266](https://github.com/augentic/omnia-backends/issues/266)).
 
 ### Security
 

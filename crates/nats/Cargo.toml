@@ -21,11 +21,11 @@ all-features = true
 [dependencies]
 anyhow.workspace = true
 # `server_2_11` carries the per-message TTL the key-value bucket expires entries by.
-async-nats = { version = "0.52.0", features = ["server_2_11"] }
+async-nats = { version = "0.53.0", features = ["server_2_11"] }
 bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
-nkeys = "0.4.5"
+nkeys = "0.6.0"
 omnia.workspace = true
 omnia-wasi-blobstore.workspace = true
 omnia-wasi-keyvalue.workspace = true

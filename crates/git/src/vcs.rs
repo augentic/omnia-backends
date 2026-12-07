@@ -21,7 +21,8 @@ use anyhow::{Context as _, Result};
 use futures::FutureExt as _;
 use omnia::{FutureResult, Grants};
 use omnia_wasi_vcs::{
-    Change, ChangeKind, CloneOptions, Error, LogEntry, Merged, Place, Rule, VcsClient,
+    Change, ChangeKind, CloneOptions, Conflict, Error, LogEntry, Merged, Place, Precondition, Rule,
+    VcsClient,
 };
 use tempfile::TempDir;
 use tokio::process::Command;
@@ -339,7 +340,9 @@ impl VcsClient for Client {
         .boxed()
     }
 
-    fn label(&self, repo: Place, name: String, revision: String) -> FutureResult<()> {
+    fn label(
+        &self, repo: Place, name: String, revision: String, when: Option<Precondition>,
+    ) -> FutureResult<Result<(), Conflict>> {
         tracing::trace!("labelling {revision} as {name} in {}", repo.path().display());
         let client = self.call();
         async move {
@@ -347,9 +350,12 @@ impl VcsClient for Client {
             validate_arg(&revision)?;
             let repo = Repo::open(&client, &repo, true).await?;
             let head = repo.rev_parse(&revision).await?;
+            if let Some(when) = when {
+                return repo.label_while(&name, &head, &when).await;
+            }
             repo.detach_from(&name).await?;
             repo.run(["branch", "-f", "--", &name, &head], &revision).await?;
-            Ok(())
+            Ok(Ok(()))
         }
         .boxed()
     }
@@ -950,6 +956,34 @@ impl<'a> Repo<'a> {
             return Ok(());
         }
         Err(Error::Other(format!("cannot label the branch {name} the repository is on")).into())
+    }
+
+    // Move the branch `name` to `head` while `when` holds over it. The move
+    // is one `update-ref` naming the commit read as its old value, which git
+    // checks under the ref's lock, so a writer that lands after the read
+    // fails the move, and that is the conflict over the commit it left. An
+    // empty old value is git's spelling of a ref that must not exist.
+    async fn label_while(
+        &self, name: &str, head: &str, when: &Precondition,
+    ) -> Result<Result<(), Conflict>> {
+        let full = format!("refs/heads/{name}");
+        let current = self.client.read_ref(self.at, &full).await?;
+        if !when.holds(current.as_deref()) {
+            return Ok(Err(Conflict { current }));
+        }
+
+        self.detach_from(name).await?;
+        let expected = current.unwrap_or_default();
+        let output = self.exec(["update-ref", full.as_str(), head, expected.as_str()], &[]).await?;
+        if output.status.success() {
+            return Ok(Ok(()));
+        }
+
+        let current = self.client.read_ref(self.at, &full).await?;
+        if when.holds(current.as_deref()) {
+            return Err(self.refuse(&output, name).into());
+        }
+        Ok(Err(Conflict { current }))
     }
 
     // Lay a detached working copy of `revision` at `at`, not yet checked out,

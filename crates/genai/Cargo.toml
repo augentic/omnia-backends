@@ -20,7 +20,7 @@ all-features = true
 
 [dependencies]
 anyhow.workspace = true
-genai = "0.7.5"
+genai = "0.7.7"
 jsonschema.workspace = true
 omnia.workspace = true
 omnia-sandbox.workspace = true

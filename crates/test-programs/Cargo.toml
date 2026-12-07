@@ -172,6 +172,11 @@ path = "programs/vcs/planted.rs"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "vcs_preconditions"
+path = "programs/vcs/preconditions.rs"
+crate-type = ["cdylib"]
+
+[[example]]
 name = "vcs_refusals"
 path = "programs/vcs/refusals.rs"
 crate-type = ["cdylib"]

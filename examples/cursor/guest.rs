@@ -16,9 +16,9 @@ use omnia_sdk::model::types::{
     Call, CallResult, Format, Grants, Location, Message, Role, Tool, ToolCall, ToolResult,
     WorkspaceGrant,
 };
-use omnia_sdk::{model, wit_stream};
+use omnia_sdk::wasip3::filesystem::preopens;
+use omnia_sdk::{model, wasip3, wit_stream};
 use serde_json::json;
-use wasip3::filesystem::preopens;
 
 struct CliGuest;
 

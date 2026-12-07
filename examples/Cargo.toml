@@ -59,7 +59,5 @@ futures.workspace = true
 omnia-sdk = { workspace = true, features = ["http"] }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics", "trace"] }
 tracing.workspace = true
-wasip3 = { version = "0.10.0", features = ["http-compat"] }
-wit-bindgen = { version = "0.63.0", features = ["async-spawn"] }
 
 [lints]

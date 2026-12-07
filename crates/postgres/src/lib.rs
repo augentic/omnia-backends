@@ -12,7 +12,7 @@ use deadpool_postgres::{
     Manager, ManagerConfig, Pool, PoolConfig, QueueMode, RecyclingMethod, Runtime, Timeouts,
 };
 use omnia::Connect;
-use rustls::crypto::{CryptoProvider, ring};
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::{ClientConfig, RootCertStore};
 use tokio::time::timeout;
 use tokio_postgres::config::SslMode;
@@ -151,12 +151,10 @@ fn reap_idle(pool: &Pool) {
     });
 }
 
-// Another backend (e.g. omnia-wasi-http's default impl) may have installed
-// the process crypto provider first; both install ring, so an already-set
-// default is fine.
+// Respect a process crypto provider already chosen by the application.
 fn tls_connector() -> MakeRustlsConnect {
     if CryptoProvider::get_default().is_none() {
-        let _ = ring::default_provider().install_default();
+        let _ = aws_lc_rs::default_provider().install_default();
     }
     let mut roots = RootCertStore::empty();
     roots.extend(TLS_SERVER_ROOTS.iter().cloned());

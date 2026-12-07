@@ -21,7 +21,8 @@ use anyhow::{Context as _, Result};
 use futures::FutureExt as _;
 use omnia::{FutureResult, Grants};
 use omnia_wasi_vcs::{
-    Change, ChangeKind, CloneOptions, Error, LogEntry, Merged, Place, Rule, VcsClient,
+    Change, ChangeKind, CloneOptions, Conflict, Error, LogEntry, Merged, Place, Precondition, Rule,
+    VcsClient,
 };
 use tempfile::TempDir;
 use tokio::process::Command;
@@ -339,17 +340,22 @@ impl VcsClient for Client {
         .boxed()
     }
 
-    fn label(&self, repo: Place, name: String, revision: String) -> FutureResult<()> {
+    fn label(
+        &self, repo: Place, name: String, revision: String, when: Option<Precondition>,
+    ) -> FutureResult<Result<(), Conflict>> {
         tracing::trace!("labelling {revision} as {name} in {}", repo.path().display());
         let client = self.call();
         async move {
+            if when.is_some() {
+                return Err(Error::Unsupported("bookmark preconditions".to_owned()).into());
+            }
             validate_arg(&name)?;
             validate_arg(&revision)?;
             let repo = Repo::open(&client, &repo, true).await?;
             let head = repo.rev_parse(&revision).await?;
             repo.detach_from(&name).await?;
             repo.run(["branch", "-f", "--", &name, &head], &revision).await?;
-            Ok(())
+            Ok(Ok(()))
         }
         .boxed()
     }

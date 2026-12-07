@@ -68,7 +68,7 @@ process-wrap = { version = "11.0.0", default-features = false }
 prost = "0.14.6"
 prost-types = "0.14.6"
 reqwest = { version = "0.13.5", default-features = false }
-rustls = { version = "0.23.46", default-features = false, features = ["logging", "ring", "std"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -101,23 +101,6 @@ omnia-wasi-vault = "0.39.0"
 omnia-wasi-vcs = "0.39.0"
 
 [patch.crates-io]
-omnia = { git = "https://github.com/augentic/omnia" }
-omnia-core = { git = "https://github.com/augentic/omnia" }
-omnia-plugin = { git = "https://github.com/augentic/omnia" }
-omnia-sdk = { git = "https://github.com/augentic/omnia" }
-omnia-test = { git = "https://github.com/augentic/omnia" }
-omnia-wasi-blobstore = { git = "https://github.com/augentic/omnia" }
-omnia-wasi-docstore = { git = "https://github.com/augentic/omnia" }
-omnia-wasi-http = { git = "https://github.com/augentic/omnia" }
-omnia-wasi-identity = { git = "https://github.com/augentic/omnia" }
-omnia-wasi-keyvalue = { git = "https://github.com/augentic/omnia" }
-omnia-wasi-messaging = { git = "https://github.com/augentic/omnia" }
-omnia-wasi-model = { git = "https://github.com/augentic/omnia" }
-omnia-wasi-otel = { git = "https://github.com/augentic/omnia" }
-omnia-wasi-sql = { git = "https://github.com/augentic/omnia" }
-omnia-wasi-vault = { git = "https://github.com/augentic/omnia" }
-omnia-wasi-vcs = { git = "https://github.com/augentic/omnia" }
-
 # omnia = { path = "../omnia/crates/omnia" }
 # omnia-core = { path = "../omnia/crates/core" }
 # omnia-plugin = { path = "../omnia/crates/plugin" }

@@ -575,7 +575,7 @@ version = "0.3.34"
 criteria = "safe-to-deploy"
 
 [[exemptions.genai]]
-version = "0.7.5"
+version = "0.7.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.generic-array]]
@@ -588,6 +588,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.getrandom]]
 version = "0.3.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.getrandom]]
+version = "0.4.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.getset]]
@@ -707,7 +711,7 @@ version = "0.2.46"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff]]
-version = "1.0.3"
+version = "1.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-core]]
@@ -715,7 +719,7 @@ version = "0.1.8"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-core]]
-version = "1.0.2"
+version = "1.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-static]]
@@ -723,7 +727,7 @@ version = "0.2.46"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-static]]
-version = "1.0.3"
+version = "1.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-tzdb]]
@@ -828,10 +832,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.mach2]]
 version = "0.6.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.macro-string]]
-version = "0.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.macro_magic]]
@@ -982,6 +982,94 @@ criteria = "safe-to-deploy"
 version = "0.1.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.omnia]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-compile]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-core]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-guest-macros]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-host-macros]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-plugin]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-sdk]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-test]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-blobstore]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-config]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-docstore]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-http]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-identity]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-keyvalue]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-messaging]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-model]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-otel]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-sql]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-types]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-vault]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-vcs]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.omnia-wasi-websocket]]
+version = "0.39.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.once_cell]]
 version = "1.21.3"
 criteria = "safe-to-deploy"
@@ -1051,7 +1139,7 @@ version = "1.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.pin-project-lite]]
-version = "0.2.18"
+version = "0.2.19"
 criteria = "safe-to-deploy"
 
 [[exemptions.pkcs8]]
@@ -1067,11 +1155,11 @@ version = "1.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.postgres-protocol]]
-version = "0.6.12"
+version = "0.6.13"
 criteria = "safe-to-deploy"
 
 [[exemptions.postgres-types]]
-version = "0.2.14"
+version = "0.2.15"
 criteria = "safe-to-deploy"
 
 [[exemptions.potential_utf]]
@@ -1163,7 +1251,7 @@ version = "5.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.r-efi]]
-version = "6.0.0"
+version = "7.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.radium]]
@@ -1203,7 +1291,7 @@ version = "4.11.0+2.16.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.redis]]
-version = "1.8.3"
+version = "1.8.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.redox_syscall]]
@@ -1251,7 +1339,7 @@ version = "0.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
-version = "0.23.46"
+version = "0.23.48"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls-native-certs]]
@@ -1355,7 +1443,7 @@ version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.sha2]]
-version = "0.11.2"
+version = "0.11.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.signal-hook-registry]]
@@ -1479,7 +1567,7 @@ version = "0.4.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio-postgres]]
-version = "0.7.18"
+version = "0.7.19"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio-postgres-rustls]]
@@ -1620,6 +1708,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.walkdir]]
 version = "2.5.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.wasip3]]
+version = "0.11.0+wasi-0.3.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasite]]

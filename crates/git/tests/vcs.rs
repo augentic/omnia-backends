@@ -80,6 +80,27 @@ async fn vcs_journey() {
 }
 
 #[tokio::test]
+async fn vcs_preconditions() {
+    let git = Hermetic::new();
+    let scratch = scratch();
+    let repo = scratch.path().join("repo");
+    seed(&git, &repo, "a.txt");
+    git.git(&repo, &["add", "a.txt"]);
+    git.git(&repo, &["commit", "-qm", "first"]);
+    let first = git.git(&repo, &["rev-parse", "HEAD"]);
+    git.git(&repo, &["commit", "--allow-empty", "-qm", "second"]);
+    let second = git.git(&repo, &["rev-parse", "HEAD"]);
+
+    let args = vec![first.clone(), second.clone()];
+    run(&git, &scratch, test_programs::VCS_PRECONDITIONS, args, []).await;
+
+    assert_eq!(git.git(&repo, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(git.git(&repo, &["rev-parse", "refs/heads/main"]), second);
+    assert_eq!(git.git(&repo, &["rev-parse", "refs/heads/contract/guarded"]), first);
+    assert_eq!(git.git(&repo, &["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
 async fn vcs_matrix() {
     let git = Hermetic::new();
     let scratch = scratch();

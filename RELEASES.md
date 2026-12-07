@@ -7,6 +7,9 @@ Pairs with omnia 0.39.x.
 ### Breaking
 
 - Every `omnia-*` dependency moves to omnia 0.39.0.
+- `omnia-git` returns `unsupported` for a bookmark move with a precondition
+  and leaves the bookmark and checkout unchanged. Unconditional moves work
+  as before.
 - `omnia-azure-vault` and `omnia-azure-table` refuse a locker or collection
   the deployment does not declare with `not-found`, where they opened any
   name ([#209](https://github.com/augentic/omnia-backends/issues/209)):
@@ -192,6 +195,10 @@ Pairs with omnia 0.39.x.
 
 ### Fixed
 
+- `omnia-postgres` interprets the `tcp_user_timeout` connection option in
+  milliseconds rather than seconds.
+- `omnia-redis` returns a connection error instead of panicking when DNS
+  returns no addresses.
 - `omnia-cursor` no longer restarts a completion once a tool has been called,
   by the guest or by the agent, so a lost bridge process can no longer run a
   guest's tool or a shell command twice

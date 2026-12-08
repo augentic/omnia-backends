@@ -160,6 +160,13 @@ Pairs with omnia 0.39.x.
     digest in its `etag` field, and states its write limit through
     `BlobStoreClient::limits`;
   - `omnia-nats` refuses both.
+- `omnia-git` moves a bookmark only while the precondition a guest names
+  holds. It checks and moves the bookmark in one `update-ref`, so a writer
+  that lands between them fails the move, and a precondition that does not
+  hold changes nothing and answers the conflict naming the commit the
+  bookmark points at. A branch another working copy has checked out is
+  refused, as an unconditional move refuses it. It runs the
+  `omnia_test::contract::vcs` rows.
 - `omnia_sandbox::run` runs a command once to its exit, held to a bound and
   to a cap on each stream it captures. It kills the process's group once
   the process exits, past the bound and when the run is dropped, and fails
@@ -168,6 +175,14 @@ Pairs with omnia 0.39.x.
 
 ### Changed
 
+- `omnia-postgres` installs the `aws-lc-rs` crypto provider where no other
+  backend installed one, as omnia does, in place of *ring*'s, which
+  `rustls` 0.23.48 deprecates.
+- Every dependency moves to its latest release, `serde_json` 1.0.157 among
+  them, past RUSTSEC-2026-0649 and RUSTSEC-2026-0650. `async-nats` is
+  0.53, `nkeys` 0.6, `rdkafka` 0.40, `deadpool-postgres` 0.15, and
+  `jsonschema` 0.65, and the guests take `wasip3` 0.11 and `wit-bindgen`
+  0.64 with omnia.
 - `omnia-postgres` stops reading a query's result once it passes the host's
   size limit, and cancels the statement on the server. The query fails as
   `invalid`, as the host already failed it, but the backend no longer holds

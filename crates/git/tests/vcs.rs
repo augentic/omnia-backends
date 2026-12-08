@@ -610,6 +610,34 @@ async fn vcs_hosts() {
     assert_eq!(git.git(&origin, &["log", "-1", "--format=%s", "main"]), "hosted");
 }
 
+#[tokio::test]
+async fn vcs_preconditions() {
+    let git = Hermetic::new();
+    let scratch = scratch();
+    let project = scratch.path();
+    seed(&git, project, "a.txt");
+    git.git(project, &["add", "-A"]);
+    git.git(project, &["commit", "-qm", "first"]);
+    let first = git.git(project, &["rev-parse", "HEAD"]);
+    git.git(project, &["commit", "-q", "--allow-empty", "-m", "second"]);
+    let second = git.git(project, &["rev-parse", "HEAD"]);
+    let linked = git.path("linked");
+    git.git(project, &["branch", "held", &first]);
+    git.git(project, &["worktree", "add", "--quiet", &linked.to_string_lossy(), "held"]);
+
+    let arguments = vec![first.clone(), second.clone()];
+    run(&git, &scratch, test_programs::VCS_PRECONDITIONS, arguments, []).await;
+
+    // the rows' last move was unconditional, to the first commit
+    assert_eq!(git.git(project, &["rev-parse", "refs/heads/rows/guarded"]), first);
+
+    // the project stayed on its own branch, and the other copy on `held`
+    assert_eq!(git.git(project, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(git.git(project, &["rev-parse", "HEAD"]), second);
+    assert_eq!(git.git(&linked, &["symbolic-ref", "--short", "HEAD"]), "held");
+    assert_eq!(git.git(&linked, &["rev-parse", "HEAD"]), first);
+}
+
 // A repository at `repo` with one uncommitted file, for a suite to salt and
 // seal as it needs.
 fn seed(git: &Hermetic, repo: &Path, file: &str) {

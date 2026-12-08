@@ -631,11 +631,48 @@ async fn vcs_preconditions() {
     // the rows' last move was unconditional, to the first commit
     assert_eq!(git.git(project, &["rev-parse", "refs/heads/rows/guarded"]), first);
 
+    // the rows' two conditional moves that held were made, never refused
+    let log = git.git(project, &["reflog", "show", "--format=%H", "refs/heads/rows/guarded"]);
+    assert_eq!(log, format!("{first}\n{second}\n{first}"));
+
     // the project stayed on its own branch, and the other copy on `held`
     assert_eq!(git.git(project, &["symbolic-ref", "--short", "HEAD"]), "main");
     assert_eq!(git.git(project, &["rev-parse", "HEAD"]), second);
     assert_eq!(git.git(&linked, &["symbolic-ref", "--short", "HEAD"]), "held");
     assert_eq!(git.git(&linked, &["rev-parse", "HEAD"]), first);
+}
+
+#[tokio::test]
+async fn vcs_label_race() {
+    let git = Hermetic::new();
+    let scratch = scratch();
+    let project = scratch.path();
+    seed(&git, project, "a.txt");
+    git.git(project, &["add", "-A"]);
+    git.git(project, &["commit", "-qm", "first"]);
+    let first = git.git(project, &["rev-parse", "HEAD"]);
+    git.git(project, &["commit", "-q", "--allow-empty", "-m", "second"]);
+    let second = git.git(project, &["rev-parse", "HEAD"]);
+    git.git(project, &["commit", "-q", "--allow-empty", "-m", "third"]);
+    let third = git.git(project, &["rev-parse", "HEAD"]);
+    // `main` sits past the racer's commit, so a conflict that reported `HEAD`
+    // rather than the raced branch would name the wrong commit
+    git.git(project, &["commit", "-q", "--allow-empty", "-m", "fourth"]);
+    let fourth = git.git(project, &["rev-parse", "HEAD"]);
+    git.git(project, &["branch", "race/matched", &first]);
+    fs::write(project.join(".git/race"), &third).expect("the racer's commit");
+
+    let racing = git.client_over(git.racing()).await;
+    let arguments = vec![first, second, third.clone()];
+    run_over(racing, &scratch, test_programs::VCS_LABEL_RACE, arguments, []).await;
+
+    // each branch kept the racer's move
+    assert_eq!(git.git(project, &["rev-parse", "refs/heads/race/matched"]), third);
+    assert_eq!(git.git(project, &["rev-parse", "refs/heads/race/absent"]), third);
+
+    // the project stayed on its own branch
+    assert_eq!(git.git(project, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(git.git(project, &["rev-parse", "HEAD"]), fourth);
 }
 
 // A repository at `repo` with one uncommitted file, for a suite to salt and

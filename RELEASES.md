@@ -6,7 +6,8 @@ Pairs with omnia 0.39.x.
 
 ### Breaking
 
-- Every `omnia-*` dependency moves to omnia 0.39.0.
+- Every upstream `omnia-*` dependency moves to the published Omnia 0.39.0
+  crates on crates.io.
 - `omnia-azure-vault` and `omnia-azure-table` refuse a locker or collection
   the deployment does not declare with `not-found`, where they opened any
   name ([#209](https://github.com/augentic/omnia-backends/issues/209)):

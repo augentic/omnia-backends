@@ -943,26 +943,26 @@ impl<'a> Repo<'a> {
         unwound.is_ok_and(|output| output.status.success())
     }
 
-    // Detach HEAD when the repository is on the branch `name`, so `branch -f`
-    // can move it: a label is a branch, which git refuses to force while it
-    // is checked out, and the working copy sits on its sealed commit either
-    // way. An unborn branch cannot be detached and is refused.
-    async fn detach_from(&self, name: &str) -> Result<()> {
+    // Detach HEAD when the repository is on the branch `name`, so the branch
+    // can move without dragging the working copy: a label is a branch, which
+    // `branch -f` refuses to force while it is checked out, and the working
+    // copy sits on its sealed commit either way. Whether it detached. An
+    // unborn branch cannot be detached and is refused.
+    async fn detach_from(&self, name: &str) -> Result<bool> {
         let head = self.exec(["symbolic-ref", "--quiet", "HEAD"], &[]).await?;
         if head.text().trim() != format!("refs/heads/{name}") {
-            return Ok(());
+            return Ok(false);
         }
         if self.exec(["checkout", "--quiet", "--detach"], &[]).await?.status.success() {
-            return Ok(());
+            return Ok(true);
         }
         Err(Error::Other(format!("cannot label the branch {name} the repository is on")).into())
     }
 
-    // Move the branch `name` to `head` while `when` holds over it. The move
-    // is one `update-ref` naming the commit read as its old value, which git
-    // checks under the ref's lock, so a writer that lands after the read
-    // fails the move, and that is the conflict over the commit it left. An
-    // empty old value is git's spelling of a ref that must not exist.
+    // Move the branch `name` to `head` while `when` holds over it. A
+    // precondition that does not hold as read changes nothing. A move that
+    // does not land puts the working copy back on the branch it detached
+    // from.
     async fn label_while(
         &self, name: &str, head: &str, when: &Precondition,
     ) -> Result<Result<(), Conflict>> {
@@ -972,18 +972,62 @@ impl<'a> Repo<'a> {
             return Ok(Err(Conflict { current }));
         }
 
-        self.detach_from(name).await?;
+        let detached = self.detach_from(name).await?;
+        let moved = self.move_while(name, &full, head, current, when).await;
+        if detached && !matches!(moved, Ok(Ok(()))) {
+            self.reattach(&full).await?;
+        }
+        moved
+    }
+
+    // The move, as one `update-ref` naming the commit read as its old value,
+    // which git checks under the ref's lock: a writer that lands after the
+    // read fails the move, and that is the conflict over the commit it left.
+    // An empty old value is git's spelling of a ref that must not exist.
+    // `update-ref` would move a branch another working copy has checked out
+    // under that copy's files, so that is refused first, as `branch -f`
+    // refuses it.
+    async fn move_while(
+        &self, name: &str, full: &str, head: &str, current: Option<String>, when: &Precondition,
+    ) -> Result<Result<(), Conflict>> {
+        if self.checked_out(full).await? {
+            let message = format!(
+                "cannot label the branch {name}, which another working copy has checked out"
+            );
+            return Err(Error::Other(message).into());
+        }
+
         let expected = current.unwrap_or_default();
-        let output = self.exec(["update-ref", full.as_str(), head, expected.as_str()], &[]).await?;
+        let output = self.exec(["update-ref", full, head, expected.as_str()], &[]).await?;
         if output.status.success() {
             return Ok(Ok(()));
         }
 
-        let current = self.client.read_ref(self.at, &full).await?;
+        let current = self.client.read_ref(self.at, full).await?;
         if when.holds(current.as_deref()) {
             return Err(self.refuse(&output, name).into());
         }
         Ok(Err(Conflict { current }))
+    }
+
+    // Whether a working copy has the branch at `full` checked out. Asked once
+    // this copy stands detached from it, so any it finds is another's.
+    async fn checked_out(&self, full: &str) -> Result<bool> {
+        let listed = self.run(["worktree", "list", "--porcelain"], "HEAD").await?;
+        let entry = format!("branch {full}");
+        Ok(listed.text().lines().any(|line| line == entry))
+    }
+
+    // Put HEAD back on the branch at `full` where the branch still names the
+    // commit the working copy sits on. A branch another writer moved
+    // meanwhile leaves the copy detached on the commit its files hold.
+    async fn reattach(&self, full: &str) -> Result<()> {
+        let branch = self.client.read_ref(self.at, full).await?;
+        let head = self.rev_parse("HEAD").await?;
+        if branch.as_deref() == Some(head.as_str()) {
+            self.run(["symbolic-ref", "HEAD", full], "HEAD").await?;
+        }
+        Ok(())
     }
 
     // Lay a detached working copy of `revision` at `at`, not yet checked out,

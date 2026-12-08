@@ -164,7 +164,9 @@ Pairs with omnia 0.39.x.
   holds. It checks and moves the bookmark in one `update-ref`, so a writer
   that lands between them fails the move, and a precondition that does not
   hold changes nothing and answers the conflict naming the commit the
-  bookmark points at. It runs the `omnia_test::contract::vcs` rows.
+  bookmark points at. A branch another working copy has checked out is
+  refused, as an unconditional move refuses it. It runs the
+  `omnia_test::contract::vcs` rows.
 - `omnia_sandbox::run` runs a command once to its exit, held to a bound and
   to a cap on each stream it captures. It kills the process's group once
   the process exits, past the bound and when the run is dropped, and fails

@@ -339,6 +339,47 @@ Pairs with omnia 0.39.x.
   secrets, even another deployment's sharing the vault
   ([#205](https://github.com/augentic/omnia-backends/issues/205)).
 
+<!-- Release notes generated using configuration in .github/release.yaml at 0209d891a880661531bd468f50d543f13492245b -->
+
+## What's Changed
+### Other Changes
+* Bump to 0.33.0 by @augentic-releases[bot] in https://github.com/augentic/omnia-backends/pull/189
+* git: hold a lent repository's configuration for a whole operation by @andrewweston in https://github.com/augentic/omnia-backends/pull/191
+* git: restore fetch pruning, and pin the credential and shallow-fetch holds by @andrewweston in https://github.com/augentic/omnia-backends/pull/193
+* Restrict omnia-git to the guest's hosts by @andrewweston in https://github.com/augentic/omnia-backends/pull/194
+* Hold omnia-git to the guest's mounts (omnia#477) by @andrewweston in https://github.com/augentic/omnia-backends/pull/195
+* Drain messaging and WebSocket on shutdown by @andrewweston in https://github.com/augentic/omnia-backends/pull/196
+* Deprecate opentelemetry by @andrewweston in https://github.com/augentic/omnia-backends/pull/197
+* Harden workspace lends for model backends by @andrewweston in https://github.com/augentic/omnia-backends/pull/214
+* Cursor issue resolution by @andrewweston in https://github.com/augentic/omnia-backends/pull/222
+* Check Azure Blob container exists when opened by @andrewweston in https://github.com/augentic/omnia-backends/pull/223
+* Convert Postgres parameters to types by @andrewweston in https://github.com/augentic/omnia-backends/pull/224
+* Don't restart a Cursor completion after a tool is called by @andrewweston in https://github.com/augentic/omnia-backends/pull/225
+* Prevent secret logging by @andrewweston in https://github.com/augentic/omnia-backends/pull/226
+* Run every provider contract row from the guest programs by @andrewweston in https://github.com/augentic/omnia-backends/pull/227
+* Hand the cursor bridge its callback token over RPC by @andrewweston in https://github.com/augentic/omnia-backends/pull/228
+* Retain Kafka records on failure or rejection by @andrewweston in https://github.com/augentic/omnia-backends/pull/229
+* Refuse unix sockets to a model session on Linux by @andrewweston in https://github.com/augentic/omnia-backends/pull/230
+* Cursor session secrets by @andrewweston in https://github.com/augentic/omnia-backends/pull/231
+* Require a Kafka consumer group by @andrewweston in https://github.com/augentic/omnia-backends/pull/232
+* Prevent Linux model session egress by @andrewweston in https://github.com/augentic/omnia-backends/pull/234
+* Require NATS address by @andrewweston in https://github.com/augentic/omnia-backends/pull/235
+* Enforce declared lockers and tables by @andrewweston in https://github.com/augentic/omnia-backends/pull/237
+* Azure key vault hardening by @andrewweston in https://github.com/augentic/omnia-backends/pull/239
+* Fix Kafka headers and partitioning by @andrewweston in https://github.com/augentic/omnia-backends/pull/240
+* Replay Kafka failed sends by @andrewweston in https://github.com/augentic/omnia-backends/pull/241
+* Azure Table nested values by @andrewweston in https://github.com/augentic/omnia-backends/pull/242
+* Blob etags by @andrewweston in https://github.com/augentic/omnia-backends/pull/243
+* Postgres result limit by @andrewweston in https://github.com/augentic/omnia-backends/pull/244
+* Bound the git backend's processes (#201) by @andrewweston in https://github.com/augentic/omnia-backends/pull/246
+* Move the backends to omnia's current host types by @andrewweston in https://github.com/augentic/omnia-backends/pull/269
+* Lock filesystem writes across host processes (#266) by @andrewweston in https://github.com/augentic/omnia-backends/pull/271
+* Update deps and .agents by @andrewweston in https://github.com/augentic/omnia-backends/pull/274
+* deps: Use published Omnia 0.39.0 crates by @andrew-goldie in https://github.com/augentic/omnia-backends/pull/283
+
+
+**Full Changelog**: https://github.com/augentic/omnia-backends/compare/v0.32.1...v0.33.0
+
 ---
 
 Release notes for previous releases can be found on the respective release

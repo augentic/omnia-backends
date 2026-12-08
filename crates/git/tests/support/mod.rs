@@ -305,6 +305,32 @@ impl Hermetic {
         script
     }
 
+    /// A `git` that, at a repository holding `.git/race`, moves a branch to the commit the file
+    /// names just before any `update-ref` of that branch runs.
+    pub fn racing(&self) -> PathBuf {
+        let script = self.path("racing-git");
+        write_script(
+            &script,
+            &format!(
+                "#!/bin/sh\n\
+                 {preamble}\
+                 if [ -f .git/race ]; then\n\
+                 \tseen=; ref=\n\
+                 \tfor arg; do\n\
+                 \t\t[ -n \"$seen\" ] && {{ ref=$arg; break; }}\n\
+                 \t\t[ \"$arg\" = update-ref ] && seen=1\n\
+                 \tdone\n\
+                 \tcase $ref in\n\
+                 \trefs/heads/*) git update-ref \"$ref\" \"$(cat .git/race)\" || exit 1 ;;\n\
+                 \tesac\n\
+                 fi\n\
+                 exec git \"$@\"\n",
+                preamble = self.preamble(),
+            ),
+        );
+        script
+    }
+
     /// A `git` that tries to leave the kernel boundary where a repository asks it to.
     ///
     /// - At a repository holding `.git/swap`, it swaps `.git` for a link to the path the file

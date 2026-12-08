@@ -655,6 +655,10 @@ async fn vcs_label_race() {
     let second = git.git(project, &["rev-parse", "HEAD"]);
     git.git(project, &["commit", "-q", "--allow-empty", "-m", "third"]);
     let third = git.git(project, &["rev-parse", "HEAD"]);
+    // `main` sits past the racer's commit, so a conflict that reported `HEAD`
+    // rather than the raced branch would name the wrong commit
+    git.git(project, &["commit", "-q", "--allow-empty", "-m", "fourth"]);
+    let fourth = git.git(project, &["rev-parse", "HEAD"]);
     git.git(project, &["branch", "race/matched", &first]);
     fs::write(project.join(".git/race"), &third).expect("the racer's commit");
 
@@ -668,7 +672,7 @@ async fn vcs_label_race() {
 
     // the project stayed on its own branch
     assert_eq!(git.git(project, &["symbolic-ref", "--short", "HEAD"]), "main");
-    assert_eq!(git.git(project, &["rev-parse", "HEAD"]), third);
+    assert_eq!(git.git(project, &["rev-parse", "HEAD"]), fourth);
 }
 
 // A repository at `repo` with one uncommitted file, for a suite to salt and

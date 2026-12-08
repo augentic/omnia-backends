@@ -1,9 +1,10 @@
 //! Two conditional bookmark moves another writer races, each landing
 //! between the backend's read of the branch and its move.
 //!
-//! The project is on `main`. `race/matched` is at the first commit and
-//! `race/absent` does not exist. The operator arguments are the three
-//! commits, oldest first. The racer moves each branch to the third.
+//! The project is on `main`, at a commit past all three it is given.
+//! `race/matched` is at the first commit and `race/absent` does not
+//! exist. The operator arguments are the three commits, oldest first. The
+//! racer moves each branch to the third.
 
 #![cfg(target_arch = "wasm32")]
 

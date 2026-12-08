@@ -1,6 +1,6 @@
 ## 0.33.0
 
-Unreleased
+Released 2026-12-08
 
 Pairs with omnia 0.39.x.
 

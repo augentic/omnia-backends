@@ -302,46 +302,66 @@ pub async fn run(command: Command, bound: Duration, cap: u64) -> Result<Output> 
         bound,
         cap,
         strict: true,
+        tail_bytes: 0,
     }
     .run(child, program)
     .await
+    .map(|(output, _)| output)
 }
 
 // Past `bound` the process is killed with everything it forked. Once it has
 // exited on its own, what it forked is killed too, so a pipe left to a fork
 // closes with it.
-pub async fn output(command: Command, bound: Duration) -> Result<Output> {
+pub async fn output(
+    command: Command, bound: Duration, tail_bytes: usize,
+) -> Result<(Output, OutputTail)> {
     let program = program_of(&command);
     let child = launch(command)?;
     Hold {
         bound,
         cap: OUTPUT_BYTES,
         strict: false,
+        tail_bytes,
     }
     .run(child, program)
     .await
 }
 
-// How a one-shot is held. `output`'s keeps the head of a stream past its cap
-// and kills outright. A strict one, `run`'s, fails past its cap and lets the
-// process clean up before the kill.
+/// The trailing bytes captured from each piped stream of a command.
+pub struct OutputTail {
+    /// The end of standard output.
+    pub stdout: Vec<u8>,
+    /// The end of standard error.
+    pub stderr: Vec<u8>,
+}
+
+// `output` keeps the head and, when requested, the tail of each stream.
+// A strict hold fails past its cap and lets the process clean up before the kill.
 #[derive(Clone, Copy)]
 struct Hold {
     bound: Duration,
     cap: u64,
     strict: bool,
+    tail_bytes: usize,
 }
 
 impl Hold {
-    async fn run(self, child: Box<dyn ChildWrapper>, program: String) -> Result<Output> {
+    async fn run(
+        self, child: Box<dyn ChildWrapper>, program: String,
+    ) -> Result<(Output, OutputTail)> {
         let mut child = OneShot(child);
         let stdout = child.stdout().take();
         let stderr = child.stderr().take();
         let mut out = Vec::new();
         let mut err = Vec::new();
+        let mut out_tail = VecDeque::new();
+        let mut err_tail = VecDeque::new();
         let mut captured = Box::pin(async {
-            tokio::try_join!(self.capture(stdout, &mut out), self.capture(stderr, &mut err))
-                .map(|((), ())| ())
+            tokio::try_join!(
+                self.capture(stdout, &mut out, &mut out_tail),
+                self.capture(stderr, &mut err, &mut err_tail)
+            )
+            .map(|((), ())| ())
         });
 
         // the exit, with the pipes drained meanwhile so a full one never blocks it
@@ -384,32 +404,57 @@ impl Hold {
         }
         drop(captured);
 
-        Ok(Output {
-            status,
-            stdout: out,
-            stderr: err,
-        })
+        Ok((
+            Output {
+                status,
+                stdout: out,
+                stderr: err,
+            },
+            OutputTail {
+                stdout: out_tail.into(),
+                stderr: err_tail.into(),
+            },
+        ))
     }
 
-    // Up to `cap` bytes of the pipe. Past it, a strict hold fails, and any
-    // other reads and drops the rest so the process never blocks on a full
-    // pipe.
     async fn capture(
-        self, pipe: Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>,
+        self, pipe: Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>, tail: &mut VecDeque<u8>,
     ) -> Result<(), Overflowed> {
         let Some(mut pipe) = pipe else {
             return Ok(());
         };
         let limit = if self.strict { self.cap.saturating_add(1) } else { self.cap };
-        if (&mut pipe).take(limit).read_to_end(into).await.is_err() {
+        let head = (&mut pipe).take(limit).read_to_end(into).await;
+        if self.tail_bytes != 0 {
+            self.keep_tail(tail, into);
+        }
+        if head.is_err() {
             return Ok(());
         }
-        if !self.strict {
+
+        if self.strict {
+            if u64::try_from(into.len()).unwrap_or(u64::MAX) > self.cap {
+                return Err(Overflowed);
+            }
+        } else if self.tail_bytes == 0 {
             let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
-        } else if u64::try_from(into.len()).unwrap_or(u64::MAX) > self.cap {
-            return Err(Overflowed);
+        } else {
+            let mut chunk = [0; 8192];
+            while let Ok(count) = pipe.read(&mut chunk).await {
+                if count == 0 {
+                    break;
+                }
+                self.keep_tail(tail, &chunk[..count]);
+            }
         }
         Ok(())
+    }
+
+    fn keep_tail(self, tail: &mut VecDeque<u8>, bytes: &[u8]) {
+        let suffix = &bytes[bytes.len().saturating_sub(self.tail_bytes)..];
+        let discard = (tail.len() + suffix.len()).saturating_sub(self.tail_bytes);
+        tail.drain(..discard);
+        tail.extend(suffix);
     }
 
     async fn stop(self, child: &mut OneShot) {

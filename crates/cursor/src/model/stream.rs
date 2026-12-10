@@ -35,7 +35,7 @@ pub struct EventLog {
     // reasoning time closing frames have reported since the last `thought`
     thinking: Duration,
     turns: Vec<ToolTurn>,
-    runs: Option<Vec<CommandRun>>,
+    runs: Option<Runs>,
     log_content: bool,
 }
 
@@ -43,7 +43,7 @@ impl EventLog {
     pub fn new(cwd: String, log_content: bool, observe: bool) -> Self {
         Self {
             cwd: Some(cwd),
-            runs: observe.then(Vec::new),
+            runs: observe.then(Runs::default),
             log_content,
             ..Self::default()
         }
@@ -114,7 +114,7 @@ impl EventLog {
     // The model speaks only once every tool call it issued has answered, so
     // a call still pending when it does was answered off the stream: the
     // bridge drops a terminal frame now and then, most often for one of
-    // several calls started together. A shell run remains without a result.
+    // several calls started together. A shell run can still take a late result.
     fn resumed(&mut self) {
         if self.pending_tools.is_empty() {
             return;
@@ -175,7 +175,7 @@ impl EventLog {
 
         match phase {
             Some("started" | "running") => {
-                if let (Some(call_id), Some(mut pending)) = (call_id, call()) {
+                if let (Some(call_id), Some(pending)) = (call_id, call()) {
                     self.started += 1;
                     tracing::debug!(tool = %pending.tool, subject = self.subject(&pending), "tool call");
 
@@ -190,23 +190,10 @@ impl EventLog {
                         );
                     }
 
-                    // a repeated frame keeps the run the call's first frame recorded
-                    match self.pending_tools.entry(call_id.to_owned()) {
-                        Entry::Occupied(mut previous) => {
-                            pending.run_index = previous.get().run_index;
-                            previous.insert(pending);
-                        }
-                        Entry::Vacant(slot) => {
-                            if let Some(runs) = &mut self.runs
-                                && let Some(run) =
-                                    pending.run(self.cwd.as_deref().unwrap_or_default())
-                            {
-                                pending.run_index = Some(runs.len());
-                                runs.push(run);
-                            }
-                            slot.insert(pending);
-                        }
+                    if let Some(runs) = &mut self.runs {
+                        runs.start(call_id, &pending, self.cwd.as_deref().unwrap_or_default());
                     }
+                    self.pending_tools.insert(call_id.to_owned(), pending);
                     self.last_pending = Some(call_id.to_owned());
                 }
             }
@@ -228,13 +215,10 @@ impl EventLog {
                     tool: "unknown".to_owned(),
                     args: Value::Null,
                     shell: false,
-                    run_index: None,
                 });
 
-                if let Some(runs) = &mut self.runs
-                    && let Some(run) = pending.run_index.and_then(|index| runs.get_mut(index))
-                {
-                    finish_run(run, &result);
+                if let Some(runs) = &mut self.runs {
+                    runs.finish(call_id, &result);
                 }
 
                 tracing::debug!(
@@ -257,7 +241,7 @@ impl EventLog {
     pub fn finish(self) -> Record {
         Record {
             transcript: (!self.turns.is_empty()).then_some(Transcript { turns: self.turns }),
-            runs: self.runs.unwrap_or_default(),
+            runs: self.runs.map_or_else(Vec::new, |runs| runs.ordered),
         }
     }
 }
@@ -267,6 +251,37 @@ impl EventLog {
 pub struct Record {
     pub transcript: Option<Transcript>,
     pub runs: Vec<CommandRun>,
+}
+
+// A result can reach the stream after the model resumes. Keep the call IDs
+// for the whole stream, independently of which tools are still pending.
+#[derive(Default)]
+struct Runs {
+    ordered: Vec<CommandRun>,
+    by_id: HashMap<String, Option<usize>>,
+}
+
+impl Runs {
+    fn start(&mut self, call_id: &str, pending: &PendingCall, cwd: &str) {
+        if pending.shell
+            && let Entry::Vacant(slot) = self.by_id.entry(call_id.to_owned())
+            && let Some(run) = pending.run(cwd)
+        {
+            slot.insert(Some(self.ordered.len()));
+            self.ordered.push(run);
+        }
+    }
+
+    fn finish(&mut self, call_id: &str, result: &Value) {
+        let Some(index) = self.by_id.get_mut(call_id) else {
+            return;
+        };
+        if let Some(run) = index.and_then(|index| self.ordered.get_mut(index))
+            && finish_run(run, result)
+        {
+            *index = None;
+        }
+    }
 }
 
 // What a run's stream is waiting on, read off the frames so far: the
@@ -311,7 +326,6 @@ struct PendingCall {
     args: Value,
     // the bridge's own shell, not a guest tool of that name
     shell: bool,
-    run_index: Option<usize>,
 }
 
 impl PendingCall {
@@ -329,7 +343,6 @@ impl PendingCall {
                 tool: tool.to_owned(),
                 args,
                 shell: tool == Self::SHELL,
-                run_index: None,
             })
         })
     }
@@ -344,20 +357,15 @@ impl PendingCall {
             tool: tool.to_owned(),
             args: args.get("args").cloned().unwrap_or(Value::Null),
             shell: false,
-            run_index: None,
         });
         Some(custom.unwrap_or_else(|| Self {
             tool: name.to_owned(),
             args,
             shell: name == Self::SHELL,
-            run_index: None,
         }))
     }
 
     fn run(&self, cwd: &str) -> Option<CommandRun> {
-        if !self.shell {
-            return None;
-        }
         let command = self.args.get("command")?.as_str()?.to_owned();
         let directory =
             first_match(&self.args, &["workingDirectory", "working_directory"]).unwrap_or_default();
@@ -407,7 +415,7 @@ fn subpath(workspace: &Path, directory: &Path) -> Option<String> {
     subpath.into_os_string().into_string().ok()
 }
 
-fn finish_run(run: &mut CommandRun, result: &Value) {
+fn finish_run(run: &mut CommandRun, result: &Value) -> bool {
     let output = match result.get("status").and_then(Value::as_str) {
         Some("success") => result.get("value"),
         // The CLI spells the same result as a protobuf oneof.
@@ -415,7 +423,7 @@ fn finish_run(run: &mut CommandRun, result: &Value) {
         _ => None,
     };
     let Some(output) = output else {
-        return;
+        return false;
     };
     if output.get("signal").and_then(Value::as_str).is_none_or(str::is_empty) {
         run.exit_status = output
@@ -429,6 +437,7 @@ fn finish_run(run: &mut CommandRun, result: &Value) {
             run.output.push_str(text);
         }
     }
+    true
 }
 
 // The `thinking_duration_ms` a reasoning block's closing frame carries, in

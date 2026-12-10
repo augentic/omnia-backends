@@ -385,7 +385,11 @@ async fn model_shell_runs() {
                 "args": { "command": "exit 1", "workingDirectory": "/outside" },
             }},
         })),
-        tool_frame(json!({ "call_id": "a", "name": "shell", "status": "running" })),
+        json!({ "type": "assistant", "message": { "text": "hi" } }),
+        tool_frame(json!({
+            "call_id": "a", "name": "shell", "status": "running",
+            "args": { "command": "true", "workingDirectory": "./subdir" },
+        })),
         tool_frame(json!({
             "call_id": "mcp", "name": "mcp", "status": "running",
             "args": { "toolName": "shell", "args": { "command": "echo guest" } },

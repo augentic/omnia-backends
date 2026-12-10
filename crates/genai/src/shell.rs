@@ -50,11 +50,13 @@ impl Shell {
             exit_status: None,
             output: String::new(),
         };
-        match process.output(self.timeout).await {
-            Ok(output) => {
+        // Keep up to three extra bytes for a UTF-8 character crossing the guest cap.
+        let tail_bytes = CommandRun::MAX_OUTPUT + 3;
+        match process.output_with_tail(self.timeout, tail_bytes).await {
+            Ok((output, tail)) => {
                 observed.exit_status = output.status.code();
-                observed.output.push_str(&String::from_utf8_lossy(&output.stdout));
-                observed.output.push_str(&String::from_utf8_lossy(&output.stderr));
+                observed.output.push_str(&String::from_utf8_lossy(&tail.stdout));
+                observed.output.push_str(&String::from_utf8_lossy(&tail.stderr));
                 Ok(Run {
                     result: render(&output),
                     exit: exit_of(output.status),

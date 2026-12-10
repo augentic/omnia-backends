@@ -358,6 +358,27 @@ async fn shell_runs_output() {
 }
 
 #[tokio::test]
+async fn shell_runs_output_tail() {
+    let (scratch, roots) = tree();
+    let command =
+        r"dd if=/dev/zero bs=1048576 count=16 2>/dev/null | tr '\000' x; echo final; exit 3";
+    let fake = FakeOpenAi::serve(shell(command)).await;
+    let client = client_with(&fake, shelled(roots)).await;
+    let expected = format!("{}final\n", "x".repeat(4096 - "final\n".len()));
+    run_guest_over(
+        test_programs::MODEL_SHELL_RUNS,
+        &["lend=./tree", command, "3", "", &expected],
+        &client,
+        [scratch.mount(true)],
+    )
+    .await;
+    let requests = fake.requests();
+    let result = requests[1].last("tool").expect("the shell result");
+    assert!(result.starts_with("xxx"));
+    assert!(!result.contains("final"));
+}
+
+#[tokio::test]
 async fn model_shell_unobserved() {
     let (scratch, roots) = tree();
     let command = "kill -9 $$";

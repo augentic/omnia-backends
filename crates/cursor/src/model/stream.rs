@@ -9,10 +9,12 @@
 //! event is skipped, never fatal.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use std::{fmt, mem};
 
-use omnia_wasi_model::{ToolTurn, Transcript};
+use omnia_wasi_model::{CommandRun, ToolTurn, Transcript};
 use serde_json::Value;
 
 use crate::protocol::{RunStreamMessage, SdkMessage, lenient_i64};
@@ -33,13 +35,15 @@ pub struct EventLog {
     // reasoning time closing frames have reported since the last `thought`
     thinking: Duration,
     turns: Vec<ToolTurn>,
+    runs: Option<Runs>,
     log_content: bool,
 }
 
 impl EventLog {
-    pub fn new(cwd: String, log_content: bool) -> Self {
+    pub fn new(cwd: String, log_content: bool, observe: bool) -> Self {
         Self {
             cwd: Some(cwd),
+            runs: observe.then(Runs::default),
             log_content,
             ..Self::default()
         }
@@ -110,7 +114,7 @@ impl EventLog {
     // The model speaks only once every tool call it issued has answered, so
     // a call still pending when it does was answered off the stream: the
     // bridge drops a terminal frame now and then, most often for one of
-    // several calls started together. Its turn is lost; the phase is not.
+    // several calls started together. A shell run can still take a late result.
     fn resumed(&mut self) {
         if self.pending_tools.is_empty() {
             return;
@@ -186,6 +190,9 @@ impl EventLog {
                         );
                     }
 
+                    if let Some(runs) = &mut self.runs {
+                        runs.start(call_id, &pending, self.cwd.as_deref().unwrap_or_default());
+                    }
                     self.pending_tools.insert(call_id.to_owned(), pending);
                     self.last_pending = Some(call_id.to_owned());
                 }
@@ -210,6 +217,10 @@ impl EventLog {
                     shell: false,
                 });
 
+                if let Some(runs) = &mut self.runs {
+                    runs.finish(call_id, &result);
+                }
+
                 tracing::debug!(
                     tool = %pending.tool,
                     subject = self.subject(&pending),
@@ -227,8 +238,49 @@ impl EventLog {
         self.log_content.then(|| pending.subject(self.cwd.as_deref())).flatten()
     }
 
-    pub fn finish(self) -> Option<Transcript> {
-        if self.turns.is_empty() { None } else { Some(Transcript { turns: self.turns }) }
+    pub fn finish(self) -> Record {
+        Record {
+            transcript: (!self.turns.is_empty()).then_some(Transcript { turns: self.turns }),
+            runs: self.runs.map_or_else(Vec::new, |runs| runs.ordered),
+        }
+    }
+}
+
+// What a run's stream recorded: its tool transcript, and the shell runs
+// observed where the request asked for them.
+pub struct Record {
+    pub transcript: Option<Transcript>,
+    pub runs: Vec<CommandRun>,
+}
+
+// A result can reach the stream after the model resumes. Keep the call IDs
+// for the whole stream, independently of which tools are still pending.
+#[derive(Default)]
+struct Runs {
+    ordered: Vec<CommandRun>,
+    by_id: HashMap<String, Option<usize>>,
+}
+
+impl Runs {
+    fn start(&mut self, call_id: &str, pending: &PendingCall, cwd: &str) {
+        if pending.shell
+            && let Entry::Vacant(slot) = self.by_id.entry(call_id.to_owned())
+            && let Some(run) = pending.run(cwd)
+        {
+            slot.insert(Some(self.ordered.len()));
+            self.ordered.push(run);
+        }
+    }
+
+    fn finish(&mut self, call_id: &str, result: &Value) {
+        let Some(index) = self.by_id.get_mut(call_id) else {
+            return;
+        };
+        if let Some(run) = index.and_then(|index| self.ordered.get_mut(index))
+            && finish_run(run, result)
+        {
+            *index = None;
+        }
     }
 }
 
@@ -313,6 +365,18 @@ impl PendingCall {
         }))
     }
 
+    fn run(&self, cwd: &str) -> Option<CommandRun> {
+        let command = self.args.get("command")?.as_str()?.to_owned();
+        let directory =
+            first_match(&self.args, &["workingDirectory", "working_directory"]).unwrap_or_default();
+        Some(CommandRun {
+            command,
+            directory: subpath(Path::new(cwd), Path::new(directory)),
+            exit_status: None,
+            output: String::new(),
+        })
+    }
+
     fn phase(&self) -> Phase {
         if self.shell { Phase::Shell } else { Phase::Tool(self.tool.clone()) }
     }
@@ -335,6 +399,45 @@ impl PendingCall {
             None => line,
         })
     }
+}
+
+fn subpath(workspace: &Path, directory: &Path) -> Option<String> {
+    let path =
+        if directory.is_absolute() { directory.strip_prefix(workspace).ok()? } else { directory };
+    let mut subpath = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(name) => subpath.push(name),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    subpath.into_os_string().into_string().ok()
+}
+
+fn finish_run(run: &mut CommandRun, result: &Value) -> bool {
+    let output = match result.get("status").and_then(Value::as_str) {
+        Some("success") => result.get("value"),
+        // The CLI spells the same result as a protobuf oneof.
+        None => result.get("success").or_else(|| result.get("failure")),
+        _ => None,
+    };
+    let Some(output) = output else {
+        return false;
+    };
+    if output.get("signal").and_then(Value::as_str).is_none_or(str::is_empty) {
+        run.exit_status = output
+            .get("exitCode")
+            .or_else(|| output.get("exit_code"))
+            .and_then(lenient_i64)
+            .and_then(|code| i32::try_from(code).ok());
+    }
+    for key in ["stdout", "stderr"] {
+        if let Some(text) = output.get(key).and_then(Value::as_str) {
+            run.output.push_str(text);
+        }
+    }
+    true
 }
 
 // The `thinking_duration_ms` a reasoning block's closing frame carries, in

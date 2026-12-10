@@ -316,19 +316,126 @@ async fn model_worker_shell_exit() {
     );
 }
 
+#[tokio::test]
+async fn model_shell_runs() {
+    let (scratch, roots) = tree();
+    let fake = FakeOpenAi::serve(
+        Config::calls([
+            ("shell", json!({ "command": "true" })),
+            ("shell", json!({ "command": "exit 3" })),
+            ("shell", json!({})),
+        ])
+        .answering("hi"),
+    )
+    .await;
+    let client = client_with(&fake, shelled(roots)).await;
+    run_guest_over(
+        test_programs::MODEL_SHELL_RUNS,
+        &["lend=./tree", "true", "0", "", "", "exit 3", "3", "", ""],
+        &client,
+        [scratch.mount(true)],
+    )
+    .await;
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[3].last("tool").expect("the refusal").contains("invalid arguments"));
+}
+
+#[tokio::test]
+async fn shell_runs_output() {
+    let (scratch, roots) = tree();
+    let command = "echo out; echo err >&2; exit 3";
+    let fake = FakeOpenAi::serve(shell(command)).await;
+    let client = client_with(&fake, shelled(roots)).await;
+    run_guest_over(
+        test_programs::MODEL_SHELL_RUNS,
+        &["lend=./tree", command, "3", "", "out\nerr\n"],
+        &client,
+        [scratch.mount(true)],
+    )
+    .await;
+    assert_eq!(fake.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn shell_runs_output_tail() {
+    let (scratch, roots) = tree();
+    let command =
+        r"dd if=/dev/zero bs=1048576 count=16 2>/dev/null | tr '\000' x; echo final; exit 3";
+    let fake = FakeOpenAi::serve(shell(command)).await;
+    let client = client_with(&fake, shelled(roots)).await;
+    let expected = format!("{}final\n", "x".repeat(4096 - "final\n".len()));
+    run_guest_over(
+        test_programs::MODEL_SHELL_RUNS,
+        &["lend=./tree", command, "3", "", &expected],
+        &client,
+        [scratch.mount(true)],
+    )
+    .await;
+    let requests = fake.requests();
+    let result = requests[1].last("tool").expect("the shell result");
+    assert!(result.starts_with("xxx"));
+    assert!(!result.contains("final"));
+}
+
+#[tokio::test]
+async fn model_shell_unobserved() {
+    let (scratch, roots) = tree();
+    let command = "kill -9 $$";
+    let fake = FakeOpenAi::serve(shell(command)).await;
+    let client = client_with(&fake, shelled(roots)).await;
+    run_guest_over(
+        test_programs::MODEL_SHELL_UNOBSERVED,
+        &["lend=./tree", command],
+        &client,
+        [scratch.mount(true)],
+    )
+    .await;
+    assert_eq!(fake.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn shell_runs_unlent() {
+    let fake = FakeOpenAi::serve(shell("true")).await;
+    let client = client(&fake).await;
+    run_guest(test_programs::MODEL_SHELL_RUNS, &[], &client).await;
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].last("tool").expect("the refusal").contains("no shell"));
+}
+
+#[tokio::test]
+async fn shell_runs_unrooted() {
+    let (scratch, roots) = tree();
+    let fake = FakeOpenAi::serve(shell("true")).await;
+    let client = client_with(&fake, shelled(roots)).await;
+    run_guest_over(test_programs::MODEL_SHELL_RUNS, &["lend=."], &client, [scratch.mount(true)])
+        .await;
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].last("tool").expect("the refusal").contains("no shell"));
+}
+
 // A command past the bound is killed, with what it started, and the model
 // told so as the result rather than the completion failing.
 #[tokio::test]
 async fn model_worker_shell_bound() {
     let (scratch, roots) = tree();
-    let fake = worker(
-        shell("sleep 30 & echo $! > pid; wait"),
-        &scratch,
+    let command = "echo out; echo err >&2; sleep 30 & echo $! > pid; wait";
+    let fake = FakeOpenAi::serve(shell(command)).await;
+    let client = client_with(
+        &fake,
         ConnectOptions {
             shell_timeout_secs: 1,
             ..shelled(roots)
         },
-        &[],
+    )
+    .await;
+    run_guest_over(
+        test_programs::MODEL_SHELL_RUNS,
+        &["lend=./tree", command, "-", "", "out\nerr\n"],
+        &client,
+        [scratch.mount(true)],
     )
     .await;
 

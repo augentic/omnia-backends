@@ -5,7 +5,7 @@
 
 Cursor model backend for the Omnia WASI runtime, implementing the `omnia:model/completion` boundary (`wasi-model`) through [`cursor-sdk-bridge`](https://github.com/cursor/sdk-bridge), a local process that wraps Cursor's SDK behind Connect RPCs.
 
-Each completion gets its own `cursor-sdk-bridge` process (a *worker*) and a fresh agent on it. The agent runs its own tool loop against the lent workspace and returns its answer through the same boundary `omnia-genai` uses. The guest only sees the answer; the model id, API key, and `sdk.v1` protocol stay inside this crate.
+Each completion gets its own `cursor-sdk-bridge` process (a *worker*) and a fresh agent on it. The agent runs its own tool loop against the lent workspace and returns its answer through the same boundary `omnia-genai` uses. The model id, API key, and `sdk.v1` protocol stay inside this crate.
 
 MSRV: Rust 1.100
 
@@ -90,6 +90,13 @@ The request's `generation` controls (temperature, max tokens, …) are ignored: 
 
 **Tools.** Guest-declared function tools become SDK custom tools at `CreateAgent`. When the agent calls one, the worker POSTs to this crate's loopback callback endpoint, which routes it into the session via `ToolHost::call_tool` under the host's name check, budget, size cap, and per-call timeout. The budget is this backend's: `CURSOR_MAX_TOOL_CALLS` guest tool calls a completion, answered through `ModelClient::limits`, in place of the host's default of 32, since an agent that lays a tree one file a call runs past that long before its wall-clock cap.
 
+**Command reports.** When a request sets `observe`, its reply reports the
+bridge's own shell calls in start order, not guest tools named `shell`.
+The directory is relative to the lend, empty at its root and absent outside
+it. The report includes the output tail and leaves the exit status absent
+when the bridge does not report a code, including a lost result, a signal,
+or a timeout. Without a shell, the report is empty.
+
 **Format and check.** `format` reaches the agent as a final-answer instruction — steering only. With `check`, the answer is offered through `ToolHost::check`: `Ok` ends the completion, `Err(correction)` sends the correction as the next prompt on the same agent (its cache stays warm). Two rounds are allowed; a second rejection ends the completion as `exhausted` on the `responses` budget, carrying the correction.
 
 **Lifecycle.** Agent scope is one `complete` call. The agent's whole life runs on its own task, so a completion the guest drops still cancels its run and tears its agent down. The answer is returned before teardown finishes; the pool slot reopens only once the process is gone.
@@ -140,6 +147,9 @@ Three tiers. The first two run on every `cargo nextest run -p omnia-cursor` with
 CURSOR_API_KEY=... \
   cargo nextest run -p omnia-cursor --run-ignored all
 ```
+
+The `shell_runs` row checks that the live bridge supplies exit codes for two
+separate commands, one exiting 0 and one exiting 3.
 
 Add `CURSOR_SDK_BRIDGE_LOG=1` when a failure needs the worker's per-RPC stderr.
 

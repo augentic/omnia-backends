@@ -219,6 +219,19 @@ async fn output_timeout() {
     await_gone(grandchild).await;
 }
 
+#[tokio::test]
+async fn output_with_tail_timeout_after_pipe_close() {
+    let sandbox = connect(Options::default()).await;
+    let session = session(&sandbox, None).await;
+    let command = sh(&session, "printf abcdef; printf uvwxyz >&2; exec 1>&- 2>&-; exec sleep 30");
+    let captured =
+        command.output_with_tail(Duration::from_millis(500), 3).await.expect("the shell starts");
+
+    captured.outcome.expect_err("the shell outlives its bound");
+    assert_eq!(captured.tail.stdout, b"def");
+    assert_eq!(captured.tail.stderr, b"xyz");
+}
+
 // A run given up on mid-command takes the command and its fork with it.
 #[tokio::test]
 async fn output_dropped() {

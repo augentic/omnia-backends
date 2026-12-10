@@ -235,10 +235,9 @@ impl std::error::Error for Exit {}
 /// A one-shot that outlived its bound and was killed with everything it
 /// forked.
 ///
-/// [`Command::output`](crate::Command::output) and [`run`] fail with one of
-/// these, downcastable from their error, where the process had not exited
-/// within the bound. A process that could not be spawned or waited on fails
-/// with a plain error.
+/// [`Command::output`](crate::Command::output) and [`run`] return this as a
+/// downcastable error. [`Command::output_with_tail`](crate::Command::output_with_tail)
+/// returns it in [`CapturedOutput::outcome`].
 #[derive(Clone, Debug)]
 pub struct TimedOut {
     /// The program, as the command named it.
@@ -302,62 +301,91 @@ pub async fn run(command: Command, bound: Duration, cap: u64) -> Result<Output> 
         bound,
         cap,
         strict: true,
+        tail_bytes: 0,
     }
     .run(child, program)
-    .await
+    .await?
+    .outcome
+    .map_err(Into::into)
 }
 
 // Past `bound` the process is killed with everything it forked. Once it has
 // exited on its own, what it forked is killed too, so a pipe left to a fork
 // closes with it.
-pub async fn output(command: Command, bound: Duration) -> Result<Output> {
+pub async fn output(
+    command: Command, bound: Duration, tail_bytes: usize,
+) -> Result<CapturedOutput> {
     let program = program_of(&command);
     let child = launch(command)?;
     Hold {
         bound,
         cap: OUTPUT_BYTES,
         strict: false,
+        tail_bytes,
     }
     .run(child, program)
     .await
 }
 
-// How a one-shot is held. `output`'s keeps the head of a stream past its cap
-// and kills outright. A strict one, `run`'s, fails past its cap and lets the
-// process clean up before the kill.
+/// The outcome of a command and the trailing bytes it wrote.
+pub struct CapturedOutput {
+    /// The captured head and exit status, or the timeout that stopped the command.
+    pub outcome: Result<Output, TimedOut>,
+    /// The captured tail, even if the command timed out.
+    pub tail: OutputTail,
+}
+
+/// The trailing bytes captured from each piped stream of a command.
+pub struct OutputTail {
+    /// The end of standard output.
+    pub stdout: Vec<u8>,
+    /// The end of standard error.
+    pub stderr: Vec<u8>,
+}
+
+// `output` keeps the head and, when requested, the tail of each stream.
+// A strict hold fails past its cap and lets the process clean up before the kill.
 #[derive(Clone, Copy)]
 struct Hold {
     bound: Duration,
     cap: u64,
     strict: bool,
+    tail_bytes: usize,
 }
 
 impl Hold {
-    async fn run(self, child: Box<dyn ChildWrapper>, program: String) -> Result<Output> {
+    async fn run(self, child: Box<dyn ChildWrapper>, program: String) -> Result<CapturedOutput> {
         let mut child = OneShot(child);
         let stdout = child.stdout().take();
         let stderr = child.stderr().take();
         let mut out = Vec::new();
         let mut err = Vec::new();
+        let mut out_tail = VecDeque::new();
+        let mut err_tail = VecDeque::new();
         let mut captured = Box::pin(async {
-            tokio::try_join!(self.capture(stdout, &mut out), self.capture(stderr, &mut err))
-                .map(|((), ())| ())
+            tokio::try_join!(
+                self.capture(stdout, &mut out, &mut out_tail),
+                self.capture(stderr, &mut err, &mut err_tail)
+            )
+            .map(|((), ())| ())
         });
 
         // the exit, with the pipes drained meanwhile so a full one never blocks it
+        let mut drained = false;
         let ended = async {
             tokio::select! {
-                status = child.wait() => Ok((status, false)),
+                status = child.wait() => Ok(status),
                 captured = &mut captured => match captured {
-                    Ok(()) => Ok((child.wait().await, true)),
+                    Ok(()) => {
+                        drained = true;
+                        Ok(child.wait().await)
+                    }
                     Err(overflowed) => Err(overflowed),
                 },
             }
         };
-        let (status, drained) = match timeout(self.bound, ended).await {
-            Ok(Ok((status, drained))) => {
-                (status.with_context(|| format!("waiting on `{program}`"))?, drained)
-            }
+        let status = match timeout(self.bound, ended).await {
+            Ok(Ok(status)) => Some(status.with_context(|| format!("waiting on `{program}`"))?),
             Ok(Err(Overflowed)) => {
                 self.stop(&mut child).await;
                 bail!(Overflow {
@@ -367,16 +395,18 @@ impl Hold {
             }
             Err(_elapsed) => {
                 self.stop(&mut child).await;
-                bail!(TimedOut {
-                    program,
-                    bound: self.bound
-                });
+                None
             }
         };
 
         // the sweep, then what the pipes still hold
-        let _ = child.start_kill();
-        if !drained && matches!(timeout(EXIT_GRACE, &mut captured).await, Ok(Err(Overflowed))) {
+        if status.is_some() {
+            let _ = child.start_kill();
+        }
+        if !drained
+            && (status.is_some() || self.tail_bytes != 0)
+            && matches!(timeout(EXIT_GRACE, &mut captured).await, Ok(Err(Overflowed)))
+        {
             bail!(Overflow {
                 program,
                 cap: self.cap
@@ -384,18 +414,27 @@ impl Hold {
         }
         drop(captured);
 
-        Ok(Output {
-            status,
-            stdout: out,
-            stderr: err,
+        let tail = OutputTail {
+            stdout: self.tail(&out, out_tail),
+            stderr: self.tail(&err, err_tail),
+        };
+        Ok(CapturedOutput {
+            outcome: status
+                .map(|status| Output {
+                    status,
+                    stdout: out,
+                    stderr: err,
+                })
+                .ok_or(TimedOut {
+                    program,
+                    bound: self.bound,
+                }),
+            tail,
         })
     }
 
-    // Up to `cap` bytes of the pipe. Past it, a strict hold fails, and any
-    // other reads and drops the rest so the process never blocks on a full
-    // pipe.
     async fn capture(
-        self, pipe: Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>,
+        self, pipe: Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>, tail: &mut VecDeque<u8>,
     ) -> Result<(), Overflowed> {
         let Some(mut pipe) = pipe else {
             return Ok(());
@@ -404,12 +443,36 @@ impl Hold {
         if (&mut pipe).take(limit).read_to_end(into).await.is_err() {
             return Ok(());
         }
-        if !self.strict {
+
+        if self.strict {
+            if u64::try_from(into.len()).unwrap_or(u64::MAX) > self.cap {
+                return Err(Overflowed);
+            }
+        } else if self.tail_bytes == 0 {
             let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
-        } else if u64::try_from(into.len()).unwrap_or(u64::MAX) > self.cap {
-            return Err(Overflowed);
+        } else {
+            let mut chunk = [0; 8192];
+            while let Ok(count) = pipe.read(&mut chunk).await {
+                if count == 0 {
+                    break;
+                }
+                self.keep_tail(tail, &chunk[..count]);
+            }
         }
         Ok(())
+    }
+
+    fn keep_tail(self, tail: &mut VecDeque<u8>, bytes: &[u8]) {
+        let suffix = &bytes[bytes.len().saturating_sub(self.tail_bytes)..];
+        let discard = (tail.len() + suffix.len()).saturating_sub(self.tail_bytes);
+        tail.drain(..discard);
+        tail.extend(suffix);
+    }
+
+    // Build the tail after capture so it also covers reads interrupted before the head cap.
+    fn tail(self, head: &[u8], overflow: VecDeque<u8>) -> Vec<u8> {
+        let from_head = self.tail_bytes - overflow.len();
+        head[head.len().saturating_sub(from_head)..].iter().copied().chain(overflow).collect()
     }
 
     async fn stop(self, child: &mut OneShot) {

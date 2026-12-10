@@ -421,7 +421,7 @@ async fn shell_runs_unrooted() {
 #[tokio::test]
 async fn model_worker_shell_bound() {
     let (scratch, roots) = tree();
-    let command = "sleep 30 & echo $! > pid; wait";
+    let command = "echo out; echo err >&2; sleep 30 & echo $! > pid; wait";
     let fake = FakeOpenAi::serve(shell(command)).await;
     let client = client_with(
         &fake,
@@ -432,8 +432,8 @@ async fn model_worker_shell_bound() {
     )
     .await;
     run_guest_over(
-        test_programs::MODEL_SHELL_UNOBSERVED,
-        &["lend=./tree", command],
+        test_programs::MODEL_SHELL_RUNS,
+        &["lend=./tree", command, "-", "", "out\nerr\n"],
         &client,
         [scratch.mount(true)],
     )

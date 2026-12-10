@@ -7,7 +7,7 @@ use std::process::{ExitStatus, Output};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use omnia_sandbox::{Session, TimedOut};
+use omnia_sandbox::{CapturedOutput, Session};
 use omnia_wasi_model::CommandRun;
 
 // Host environment variables inherited by the shell beyond `PATH`.
@@ -44,41 +44,35 @@ impl Shell {
         let mut process =
             self.session.command("sh").context("resolving `sh` for the shell tool")?;
         process.args(["-c", command]).env("WORKSPACE", self.cwd()?);
-        let mut observed = CommandRun {
+        // the extra bytes cover a UTF-8 character crossing the guest cap
+        let CapturedOutput { outcome, tail } =
+            process.output_with_tail(self.timeout, CommandRun::MAX_OUTPUT + 3).await.with_context(
+                || format!("running `{}` in the shell", command.lines().next().unwrap_or_default()),
+            )?;
+        let mut output_tail = String::from_utf8_lossy(&tail.stdout).into_owned();
+        output_tail.push_str(&String::from_utf8_lossy(&tail.stderr));
+        let observed = CommandRun {
             command: command.to_owned(),
             directory: Some(String::new()),
-            exit_status: None,
-            output: String::new(),
+            exit_status: outcome.as_ref().ok().and_then(|output| output.status.code()),
+            output: output_tail,
         };
-        // Keep up to three extra bytes for a UTF-8 character crossing the guest cap.
-        let tail_bytes = CommandRun::MAX_OUTPUT + 3;
-        match process.output_with_tail(self.timeout, tail_bytes).await {
-            Ok((output, tail)) => {
-                observed.exit_status = output.status.code();
-                observed.output.push_str(&String::from_utf8_lossy(&tail.stdout));
-                observed.output.push_str(&String::from_utf8_lossy(&tail.stderr));
-                Ok(Run {
-                    result: render(&output),
-                    exit: exit_of(output.status),
-                    observed,
-                })
-            }
-            Err(error) => match error.downcast::<TimedOut>() {
-                Ok(timed_out) => Ok(Run {
-                    result: format!(
-                        "the command did not exit within {}s and was killed with everything it \
-                         started",
-                        timed_out.bound.as_secs()
-                    ),
-                    exit: "timed out".to_owned(),
-                    observed,
-                }),
-                Err(error) => Err(error.context(format!(
-                    "running `{}` in the shell",
-                    command.lines().next().unwrap_or_default()
-                ))),
+        Ok(match outcome {
+            Ok(output) => Run {
+                result: render(&output),
+                exit: exit_of(output.status),
+                observed,
             },
-        }
+            Err(timed_out) => Run {
+                result: format!(
+                    "the command did not exit within {}s and was killed with everything it \
+                     started",
+                    timed_out.bound.as_secs()
+                ),
+                exit: "timed out".to_owned(),
+                observed,
+            },
+        })
     }
 }
 

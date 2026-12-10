@@ -13,7 +13,7 @@ use std::{env, fmt, io};
 
 use anyhow::{Context as _, Result, bail};
 
-pub use crate::child::{Child, Exit, OutputTail, Overflow, TimedOut, run};
+pub use crate::child::{CapturedOutput, Child, Exit, OutputTail, Overflow, TimedOut, run};
 pub use crate::session::{Access, Command, Session};
 
 // The kernel boundary around a process: Landlock and seccomp on Linux,

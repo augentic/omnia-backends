@@ -214,8 +214,8 @@ When a request sets `observe`, its reply reports the sandboxed shell commands
 that actually ran, in start order. Refused calls are not reported. Each run
 starts at the lend root, so its directory is the empty subpath. Exit codes
 come from the process; a signal or shell timeout leaves the status absent.
-The output tail is taken from stdout followed by stderr. Without a shell,
-the report is empty.
+The output tail is taken from stdout followed by stderr, even on a shell
+timeout. Without a shell, the report is empty.
 
 The session holds the lent directory itself, never its path. Every command
 enters it through its open descriptor, and the kernel boundary is laid over

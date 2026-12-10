@@ -235,10 +235,9 @@ impl std::error::Error for Exit {}
 /// A one-shot that outlived its bound and was killed with everything it
 /// forked.
 ///
-/// [`Command::output`](crate::Command::output) and [`run`] fail with one of
-/// these, downcastable from their error, where the process had not exited
-/// within the bound. A process that could not be spawned or waited on fails
-/// with a plain error.
+/// [`Command::output`](crate::Command::output) and [`run`] return this as a
+/// downcastable error. [`Command::output_with_tail`](crate::Command::output_with_tail)
+/// returns it in [`CapturedOutput::outcome`].
 #[derive(Clone, Debug)]
 pub struct TimedOut {
     /// The program, as the command named it.
@@ -305,8 +304,9 @@ pub async fn run(command: Command, bound: Duration, cap: u64) -> Result<Output> 
         tail_bytes: 0,
     }
     .run(child, program)
-    .await
-    .map(|(output, _)| output)
+    .await?
+    .outcome
+    .map_err(Into::into)
 }
 
 // Past `bound` the process is killed with everything it forked. Once it has
@@ -314,7 +314,7 @@ pub async fn run(command: Command, bound: Duration, cap: u64) -> Result<Output> 
 // closes with it.
 pub async fn output(
     command: Command, bound: Duration, tail_bytes: usize,
-) -> Result<(Output, OutputTail)> {
+) -> Result<CapturedOutput> {
     let program = program_of(&command);
     let child = launch(command)?;
     Hold {
@@ -325,6 +325,14 @@ pub async fn output(
     }
     .run(child, program)
     .await
+}
+
+/// The outcome of a command and the trailing bytes it wrote.
+pub struct CapturedOutput {
+    /// The captured head and exit status, or the timeout that stopped the command.
+    pub outcome: Result<Output, TimedOut>,
+    /// The captured tail, even if the command timed out.
+    pub tail: OutputTail,
 }
 
 /// The trailing bytes captured from each piped stream of a command.
@@ -346,9 +354,7 @@ struct Hold {
 }
 
 impl Hold {
-    async fn run(
-        self, child: Box<dyn ChildWrapper>, program: String,
-    ) -> Result<(Output, OutputTail)> {
+    async fn run(self, child: Box<dyn ChildWrapper>, program: String) -> Result<CapturedOutput> {
         let mut child = OneShot(child);
         let stdout = child.stdout().take();
         let stderr = child.stderr().take();
@@ -365,19 +371,21 @@ impl Hold {
         });
 
         // the exit, with the pipes drained meanwhile so a full one never blocks it
+        let mut drained = false;
         let ended = async {
             tokio::select! {
-                status = child.wait() => Ok((status, false)),
+                status = child.wait() => Ok(status),
                 captured = &mut captured => match captured {
-                    Ok(()) => Ok((child.wait().await, true)),
+                    Ok(()) => {
+                        drained = true;
+                        Ok(child.wait().await)
+                    }
                     Err(overflowed) => Err(overflowed),
                 },
             }
         };
-        let (status, drained) = match timeout(self.bound, ended).await {
-            Ok(Ok((status, drained))) => {
-                (status.with_context(|| format!("waiting on `{program}`"))?, drained)
-            }
+        let status = match timeout(self.bound, ended).await {
+            Ok(Ok(status)) => Some(status.with_context(|| format!("waiting on `{program}`"))?),
             Ok(Err(Overflowed)) => {
                 self.stop(&mut child).await;
                 bail!(Overflow {
@@ -387,16 +395,18 @@ impl Hold {
             }
             Err(_elapsed) => {
                 self.stop(&mut child).await;
-                bail!(TimedOut {
-                    program,
-                    bound: self.bound
-                });
+                None
             }
         };
 
         // the sweep, then what the pipes still hold
-        let _ = child.start_kill();
-        if !drained && matches!(timeout(EXIT_GRACE, &mut captured).await, Ok(Err(Overflowed))) {
+        if status.is_some() {
+            let _ = child.start_kill();
+        }
+        if !drained
+            && (status.is_some() || self.tail_bytes != 0)
+            && matches!(timeout(EXIT_GRACE, &mut captured).await, Ok(Err(Overflowed)))
+        {
             bail!(Overflow {
                 program,
                 cap: self.cap
@@ -404,17 +414,23 @@ impl Hold {
         }
         drop(captured);
 
-        Ok((
-            Output {
-                status,
-                stdout: out,
-                stderr: err,
-            },
-            OutputTail {
-                stdout: out_tail.into(),
-                stderr: err_tail.into(),
-            },
-        ))
+        let tail = OutputTail {
+            stdout: self.tail(&out, out_tail),
+            stderr: self.tail(&err, err_tail),
+        };
+        Ok(CapturedOutput {
+            outcome: status
+                .map(|status| Output {
+                    status,
+                    stdout: out,
+                    stderr: err,
+                })
+                .ok_or(TimedOut {
+                    program,
+                    bound: self.bound,
+                }),
+            tail,
+        })
     }
 
     async fn capture(
@@ -424,11 +440,7 @@ impl Hold {
             return Ok(());
         };
         let limit = if self.strict { self.cap.saturating_add(1) } else { self.cap };
-        let head = (&mut pipe).take(limit).read_to_end(into).await;
-        if self.tail_bytes != 0 {
-            self.keep_tail(tail, into);
-        }
-        if head.is_err() {
+        if (&mut pipe).take(limit).read_to_end(into).await.is_err() {
             return Ok(());
         }
 
@@ -455,6 +467,12 @@ impl Hold {
         let discard = (tail.len() + suffix.len()).saturating_sub(self.tail_bytes);
         tail.drain(..discard);
         tail.extend(suffix);
+    }
+
+    // Build the tail after capture so it also covers reads interrupted before the head cap.
+    fn tail(self, head: &[u8], overflow: VecDeque<u8>) -> Vec<u8> {
+        let from_head = self.tail_bytes - overflow.len();
+        head[head.len().saturating_sub(from_head)..].iter().copied().chain(overflow).collect()
     }
 
     async fn stop(self, child: &mut OneShot) {

@@ -25,7 +25,10 @@ async fn scenario() {
     assert_eq!(expected.len(), reply.commands.len(), "{:?}", reply.commands);
     for (run, [command, status, directory, output]) in reply.commands.iter().zip(expected) {
         assert_eq!(&run.command, command);
-        assert_eq!(run.exit_status, Some(status.parse().expect("an exit status")));
+        assert_eq!(
+            run.exit_status,
+            (status != "-").then(|| status.parse().expect("an exit status"))
+        );
         assert_eq!(run.directory.as_deref(), (directory != "-").then_some(directory.as_str()));
         assert_eq!(&run.output, output);
     }

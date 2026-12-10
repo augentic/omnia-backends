@@ -151,6 +151,8 @@ pub enum Script {
     Paced { every_ms: u64, frames: usize, then: Then },
     /// One `tool_call` frame starting `name` with `args`, as the bridge spells it, then silence.
     Started { name: String, args: Value },
+    /// Replay SDK messages before answering as `Echo`.
+    Messages(Vec<Value>),
 }
 
 /// The script and faults one fake process runs with.
@@ -168,6 +170,14 @@ impl Config {
     pub fn replies<S: Into<String>>(replies: impl IntoIterator<Item = S>) -> Self {
         Self {
             script: Script::Replies(replies.into_iter().map(Into::into).collect()),
+            faults: Vec::new(),
+        }
+    }
+
+    /// A run with the given SDK messages.
+    pub fn messages(messages: impl IntoIterator<Item = Value>) -> Self {
+        Self {
+            script: Script::Messages(messages.into_iter().collect()),
             faults: Vec::new(),
         }
     }

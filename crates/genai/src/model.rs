@@ -54,6 +54,10 @@ impl ModelClient for Client {
             ..Limits::default()
         }
     }
+
+    fn observes_worker(&self) -> bool {
+        true
+    }
 }
 
 impl Client {
@@ -73,7 +77,14 @@ impl Client {
         let max_result_bytes = self.limits().max_result_bytes;
         let tools =
             Tools::new(tool_host, shell, prepared.declared(), max_result_bytes, self.log_content);
-        Ok(Conversation::new(self.inner.clone(), prepared, tools, self.budgets, self.log_content))
+        Ok(Conversation::new(
+            self.inner.clone(),
+            prepared,
+            tools,
+            self.budgets,
+            self.log_content,
+            request.observe,
+        ))
     }
 
     async fn access(&self, lend: Option<&Lend>) -> anyhow::Result<Access> {

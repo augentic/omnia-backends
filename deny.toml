@@ -55,3 +55,5 @@ unused = "warn"
 
 [sources]
 unknown-git = "deny"
+# Drop with the temporary Omnia patch in Cargo.toml.
+allow-git = ["https://github.com/augentic/omnia.git"]

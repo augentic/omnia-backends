@@ -26,7 +26,9 @@ use genai::chat::{
     ToolChoice, ToolResponse,
 };
 use jsonschema::Validator;
-use omnia_wasi_model::{Answer, Budget, Exhausted, Format, ToolTurn, Transcript, Usage};
+use omnia_wasi_model::{
+    Answer, Budget, CommandRun, Exhausted, Format, ToolTurn, Transcript, Usage,
+};
 use serde_json::Value;
 use tokio::time::timeout;
 use tracing::Dispatch;
@@ -34,7 +36,7 @@ use tracing::instrument::WithSubscriber as _;
 
 use crate::observe::{Completion, Phase, Timeout};
 use crate::request::PreparedRequest;
-use crate::tools::Tools;
+use crate::tools::{Called, Tools};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Budgets {
@@ -65,6 +67,7 @@ pub struct Conversation {
     repeats: HashMap<u64, u32>,
     nudged: bool,
     transcript: Transcript,
+    runs: Option<Vec<CommandRun>>,
     completion: Completion,
     log_content: bool,
 }
@@ -72,7 +75,7 @@ pub struct Conversation {
 impl Conversation {
     pub fn new(
         client: genai::Client, request: PreparedRequest, tools: Tools, budgets: Budgets,
-        log_content: bool,
+        log_content: bool, observe: bool,
     ) -> Self {
         let PreparedRequest {
             model,
@@ -101,6 +104,7 @@ impl Conversation {
             repeats: HashMap::new(),
             nudged: false,
             transcript: Transcript::default(),
+            runs: observe.then(Vec::new),
             completion,
             log_content,
         }
@@ -350,7 +354,11 @@ impl Conversation {
         let mut chat = mem::take(&mut self.chat).append_message(tool_calls.clone());
         for call in tool_calls {
             self.completion.enter(Phase::of_tool(&call.fn_name));
-            let result = match self.tools.call(&call).await? {
+            let Called { outcome, run } = self.tools.call(&call).await?;
+            if let (Some(runs), Some(run)) = (&mut self.runs, run) {
+                runs.push(run);
+            }
+            let result = match outcome {
                 Ok(output) => {
                     self.repeats.remove(&identity(&call));
                     truncate(output, MAX_RESULT_BYTES)
@@ -441,6 +449,7 @@ impl Conversation {
         Answer {
             answer,
             usage,
+            runs: self.runs.take().unwrap_or_default(),
             transcript: Some(mem::take(&mut self.transcript)),
         }
     }

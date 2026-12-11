@@ -438,15 +438,6 @@ impl Server {
             Script::Replies(replies) => Outcome::Finished(
                 replies.get(run.round).or_else(|| replies.last()).cloned().unwrap_or_default(),
             ),
-            Script::Messages(messages) => {
-                for message in messages {
-                    let frame = json!({ "sdkMessage": message });
-                    if tx.send_data(envelope(0, &frame)).await.is_err() {
-                        return Outcome::Cancelled;
-                    }
-                }
-                Outcome::Finished(echo_of(&run.text))
-            }
             Script::Tool { name, args, codec } => self.call_tool(run, tx, name, args, *codec).await,
             Script::Paced {
                 every_ms,

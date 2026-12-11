@@ -9,7 +9,7 @@ mod support;
 
 use omnia_cursor::ConnectOptions;
 use omnia_test::host::scratch;
-use serde_json::{Value, json};
+use serde_json::json;
 use support::capture::Captured;
 use support::fake_bridge::{
     self, Codec, Config, Event, Fault, History as _, Log, Point, Rpc, Spawnable,
@@ -370,129 +370,6 @@ async fn model_tool_roundtrip() {
 #[tokio::test]
 async fn tool_roundtrip_proto() {
     tool_roundtrip(Codec::Proto).await;
-}
-
-#[tokio::test]
-async fn model_shell_runs() {
-    let fake = Spawnable::new(&Config::messages([
-        tool_frame(json!({
-            "call_id": "a", "name": "shell", "status": "running",
-            "args": { "command": "true", "workingDirectory": "./subdir" },
-        })),
-        tool_frame(json!({
-            "call_id": "b", "subtype": "started",
-            "tool_call": { "shellToolCall": {
-                "args": { "command": "exit 1", "workingDirectory": "/outside" },
-            }},
-        })),
-        json!({ "type": "assistant", "message": { "text": "hi" } }),
-        tool_frame(json!({
-            "call_id": "a", "name": "shell", "status": "running",
-            "args": { "command": "true", "workingDirectory": "./subdir" },
-        })),
-        tool_frame(json!({
-            "call_id": "mcp", "name": "mcp", "status": "running",
-            "args": { "toolName": "shell", "args": { "command": "echo guest" } },
-        })),
-        tool_frame(json!({
-            "call_id": "mcp", "name": "mcp", "status": "completed",
-            "result": { "status": "success", "value": { "exitCode": 0 } },
-        })),
-        tool_frame(json!({
-            "call_id": "b", "subtype": "completed",
-            "tool_call": { "shellToolCall": {
-                "result": { "failure": { "exitCode": 1, "stderr": "err\n" } },
-            }},
-        })),
-        tool_frame(json!({
-            "call_id": "a", "name": "shell", "status": "completed",
-            "result": { "status": "success", "value": {
-                "exitCode": 0, "signal": "", "stdout": "out\n", "stderr": "note\n",
-            }},
-        })),
-    ]));
-    let client = connect(ConnectOptions {
-        shell_roots: vec![fake.home().to_path_buf()],
-        ..options(1)
-    })
-    .await;
-    run_guest(
-        test_programs::MODEL_SHELL_RUNS,
-        &["true", "0", "subdir", "out\nnote\n", "exit 1", "1", "-", "err\n"],
-        &client,
-    )
-    .await;
-    await_gone(&fake).await;
-    let (_, sequence) = sole_agent(&fake.log());
-    assert_eq!(sequence, [Rpc::CreateAgent, Rpc::Send, Rpc::CloseAgent, Rpc::DeleteAgent]);
-}
-
-fn tool_frame(message: Value) -> Value {
-    let mut frame = json!({ "type": "tool_call" });
-    frame["message"] = message;
-    frame
-}
-
-#[tokio::test]
-async fn model_shell_unobserved() {
-    let fake = Spawnable::new(&Config::messages([
-        tool_frame(json!({
-            "call_id": "a", "name": "shell", "status": "running", "args": { "command": "true" },
-        })),
-        json!({ "type": "assistant", "message": { "text": "hi" } }),
-        tool_frame(json!({
-            "call_id": "b", "name": "shell", "status": "running", "args": { "command": "false" },
-        })),
-        tool_frame(json!({
-            "call_id": "b", "name": "shell", "status": "completed",
-            "result": { "status": "success", "value": {
-                "exitCode": 143, "signal": "SIGTERM", "stdout": "", "stderr": "",
-            }},
-        })),
-        tool_frame(json!({
-            "call_id": "c", "name": "shell", "status": "running", "args": { "command": "pwd" },
-        })),
-    ]));
-    let client = connect(ConnectOptions {
-        shell_roots: vec![fake.home().to_path_buf()],
-        ..options(1)
-    })
-    .await;
-    run_guest(test_programs::MODEL_SHELL_UNOBSERVED, &["true", "false", "pwd"], &client).await;
-    await_gone(&fake).await;
-    let (_, sequence) = sole_agent(&fake.log());
-    assert_eq!(sequence, [Rpc::CreateAgent, Rpc::Send, Rpc::CloseAgent, Rpc::DeleteAgent]);
-}
-
-#[tokio::test]
-async fn shell_runs_unlent() {
-    let fake = Spawnable::new(&Config::echo());
-    let client = connect(ConnectOptions {
-        shell_roots: vec![fake.home().to_path_buf()],
-        ..options(1)
-    })
-    .await;
-    run_guest_lending(test_programs::MODEL_SHELL_RUNS, &[], &client, []).await;
-    await_gone(&fake).await;
-    assert!(fake.log().events.is_empty(), "{}", fake.log().summary());
-}
-
-#[tokio::test]
-async fn shell_runs_unrooted() {
-    let fake = Spawnable::new(&Config::echo());
-    let shell_root = scratch();
-    let client = connect(ConnectOptions {
-        shell_roots: vec![shell_root.path().to_path_buf()],
-        ..options(1)
-    })
-    .await;
-    run_guest(test_programs::MODEL_SHELL_RUNS, &[], &client).await;
-    await_gone(&fake).await;
-    let log = fake.log();
-    assert_eq!(
-        log.saw(Rpc::CreateAgent)[0].arg["tools"],
-        json!(["glob", "grep", "ls", "mcp", "read"])
-    );
 }
 
 #[tokio::test]

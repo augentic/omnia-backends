@@ -2,9 +2,6 @@
 
 Unreleased
 
-- Cursor and genai now report their worker's shell commands, exit statuses,
-  and output tails when the guest opts in through `omnia:model` 0.2.0.
-
 ---
 
 Release notes for previous releases can be found on the respective release

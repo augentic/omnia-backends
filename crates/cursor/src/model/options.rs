@@ -20,7 +20,6 @@ use crate::protocol::{
 pub struct Turn {
     pub agent: AgentSpec,
     pub prompt: Prompt,
-    pub observe: bool,
 }
 
 impl Turn {
@@ -47,7 +46,6 @@ impl Turn {
                 format: request.format.clone(),
                 check: request.check,
             },
-            observe: request.observe,
         })
     }
 }

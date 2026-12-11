@@ -26,9 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
-use omnia_wasi_model::{
-    Answer, Budget, CommandRun, Exhausted, Format, ToolHost, Transcript, Usage,
-};
+use omnia_wasi_model::{Answer, Budget, Exhausted, Format, ToolHost, Transcript, Usage};
 use tokio::sync::watch;
 use tokio::time::{Instant, interval_at, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
@@ -37,7 +35,7 @@ use tracing::{Instrument as _, Span, instrument};
 use super::Deadlines;
 use super::observe::Completion;
 use super::options::{AgentSpec, Prompt, Turn};
-use super::stream::{EventLog, Phase, Record};
+use super::stream::{EventLog, Phase};
 use crate::callback::Route;
 use crate::failure::Outcome;
 use crate::pool::Lease;
@@ -62,7 +60,6 @@ pub struct Agent {
     // run fails, and whether to restart is decided from that failure.
     tools_started: bool,
     log_content: bool,
-    observe: bool,
 }
 
 impl Agent {
@@ -107,11 +104,7 @@ impl Agent {
         log_content: bool, cancel: CancellationToken,
     ) -> Result<Self> {
         let mut completion = Completion::from(&turn);
-        let Turn {
-            agent,
-            prompt,
-            observe,
-        } = turn;
+        let Turn { agent, prompt } = turn;
         let AgentSpec { options, operation } = agent;
         let declared = options.local.custom_tools.keys().cloned().collect();
 
@@ -157,7 +150,6 @@ impl Agent {
             route,
             tools_started: false,
             log_content,
-            observe,
         })
     }
 
@@ -167,10 +159,9 @@ impl Agent {
         let mut round = 1;
         let mut nudged = false;
         let mut opening = true;
-        let mut runs = Vec::new();
 
         loop {
-            let mut response = match self.send(round, &prompt).await {
+            let response = match self.send(round, &prompt).await {
                 Ok(response) => response,
                 Err(error) if opening && !self.tool_called() => {
                     return Err(Unanswered::opening(error));
@@ -178,11 +169,10 @@ impl Agent {
                 Err(error) => return Err(Unanswered::settled(error)),
             };
             opening = false;
-            runs.append(&mut response.runs);
 
             let candidate = self.prompt.format.candidate(&response.result);
             if !self.prompt.check {
-                return Ok(response.answer(candidate, runs));
+                return Ok(response.answer(candidate));
             }
 
             // a reply that is not JSON is nudged once, told what the parser said of it
@@ -210,7 +200,7 @@ impl Agent {
             self.completion.checked(checked.elapsed());
 
             match verdict.map_err(Unanswered::settled)? {
-                Ok(()) => return Ok(response.answer(candidate, runs)),
+                Ok(()) => return Ok(response.answer(candidate)),
                 Err(correction) if round < MAX_ROUNDS => {
                     self.completion.rejected();
                     tracing::debug!(
@@ -294,8 +284,7 @@ impl Agent {
         &mut self, mut stream: RunStream, activity: &watch::Sender<Activity>,
         mut deadline: Pin<&mut impl Future<Output = Failure>>,
     ) -> Result<Response> {
-        let mut log =
-            EventLog::new(self.handle.operation.cwd.clone(), self.log_content, self.observe);
+        let mut log = EventLog::new(self.handle.operation.cwd.clone(), self.log_content);
         let mut outcome: Option<RunStreamResult> = None;
         let mut progress = interval_at(Instant::now() + PROGRESS, PROGRESS);
 
@@ -352,12 +341,10 @@ impl Agent {
             .into());
         }
         let result = outcome.result.unwrap_or_default();
-        let Record { transcript, runs } = log.finish();
 
         Ok(Response {
             result: result.result,
-            transcript,
-            runs,
+            transcript: log.finish(),
             usage: result.usage,
         })
     }
@@ -471,16 +458,14 @@ impl Activity {
 struct Response {
     result: String,
     transcript: Option<Transcript>,
-    runs: Vec<CommandRun>,
     usage: Option<TokenUsage>,
 }
 
 impl Response {
-    fn answer(self, candidate: String, runs: Vec<CommandRun>) -> Answer {
+    fn answer(self, candidate: String) -> Answer {
         Answer {
             answer: candidate,
             usage: self.usage.map(Usage::from),
-            runs,
             transcript: self.transcript,
         }
     }

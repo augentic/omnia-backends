@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use genai::chat::{Tool, ToolCall};
 use omnia_sandbox::Access;
-use omnia_wasi_model::{CommandRun, ToolHost, ToolOutcome};
+use omnia_wasi_model::{ToolHost, ToolOutcome};
 use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 use serde_json::Value;
@@ -94,7 +94,7 @@ impl Tools {
 
     // A shell call is answered before the declared names are checked, so one
     // made where no shell was advertised is told so rather than told the names.
-    pub async fn call(&self, call: &ToolCall) -> Result<Called> {
+    pub async fn call(&self, call: &ToolCall) -> Result<ToolOutcome> {
         let subject = self.subject(call);
         tracing::debug!(tool = %call.fn_name, subject = subject.as_deref(), "tool call");
         if self.log_content {
@@ -107,13 +107,9 @@ impl Tools {
         }
         let started = Instant::now();
 
-        let (outcome, ran) = match call.fn_name.as_str() {
+        let (outcome, exit) = match call.fn_name.as_str() {
             SHELL_TOOL => match self.shell(&call.fn_arguments).await? {
-                Ok(Run {
-                    result,
-                    exit,
-                    observed,
-                }) => (Ok(result), Some((exit, observed))),
+                Ok(Run { result, exit }) => (Ok(result), Some(exit)),
                 Err(reason) => (Err(reason), None),
             },
             name if !self.declared.iter().any(|declared| declared == name) => {
@@ -123,7 +119,6 @@ impl Tools {
             "list" => (self.list(&call.fn_arguments).await, None),
             _ => (self.guest(call).await?, None),
         };
-        let (exit, run) = ran.unzip();
 
         tracing::debug!(
             tool = %call.fn_name,
@@ -134,7 +129,7 @@ impl Tools {
             duration_ms = elapsed_ms(started),
             "tool call completed"
         );
-        Ok(Called { outcome, run })
+        Ok(outcome)
     }
 
     fn subject(&self, call: &ToolCall) -> Option<String> {
@@ -202,12 +197,6 @@ impl Tools {
         }
         Ok(text)
     }
-}
-
-// What a tool call answers the model, and the command it ran, if any.
-pub struct Called {
-    pub outcome: ToolOutcome,
-    pub run: Option<CommandRun>,
 }
 
 fn args<'de, T: Deserialize<'de>>(arguments: &'de Value) -> Repairable<T> {

@@ -17,7 +17,7 @@ use anyhow::{Context as _, Result};
 use tempfile::TempDir;
 use tokio::fs;
 
-use crate::child::{self, CapturedOutput, Child};
+use crate::child::{self, Child};
 use crate::proxy::Proxy;
 use crate::{Grant, Kernel, Lend, Sandbox};
 
@@ -315,29 +315,13 @@ impl Command {
     /// - it has not exited within `bound`, in which case it is killed with
     ///   everything it forked and the error downcasts to [`TimedOut`](crate::TimedOut)
     pub async fn output(self, bound: Duration) -> Result<Output> {
-        self.output_with_tail(bound, 0).await?.outcome.map_err(Into::into)
-    }
-
-    /// Runs the program once, capturing the head and tail of each piped stream.
-    ///
-    /// The head is the same as [`Command::output`] returns. The tail keeps up
-    /// to `tail_bytes` from the end of each stream, even past the head's cap.
-    /// On timeout, [`CapturedOutput::outcome`] is an error, but the tail is
-    /// still available.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the process cannot be spawned or waited on.
-    pub async fn output_with_tail(
-        self, bound: Duration, tail_bytes: usize,
-    ) -> Result<CapturedOutput> {
         // the session outlives the run
         let Self {
             session: _session,
             inner,
             ..
         } = self;
-        child::output(inner, bound, tail_bytes).await
+        child::output(inner, bound).await
     }
 }
 

@@ -77,10 +77,6 @@ impl ModelClient for Client {
             ..Limits::default()
         }
     }
-
-    fn observes_worker(&self) -> bool {
-        true
-    }
 }
 
 impl Client {

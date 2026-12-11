@@ -86,7 +86,6 @@ fn verdict_request() -> Request {
         tools: vec![],
         grants: Grants { workspace: None },
         check: false,
-        observe: false,
     }
 }
 
@@ -316,7 +315,6 @@ fn tool_request() -> Request {
         }],
         grants: Grants { workspace: None },
         check: false,
-        observe: false,
     }
 }
 
@@ -375,7 +373,6 @@ fn check_request() -> Request {
         tools: vec![],
         grants: Grants { workspace: None },
         check: true,
-        observe: false,
     }
 }
 
@@ -452,39 +449,6 @@ async fn confined_turn() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "live: needs cursor-sdk-bridge and CURSOR_API_KEY; run with --run-ignored"]
-async fn shell_runs() -> Result<()> {
-    let workspace = temp_workspace("shell-runs")?;
-    let client = Client::connect_with(ConnectOptions {
-        shell_roots: vec![workspace.clone()],
-        ..options()
-    })
-    .await?;
-    let request = Request {
-        model: "default".to_owned(),
-        system: None,
-        messages: vec![Message {
-            role: Role::User,
-            content: "Use your shell in the workspace root. Run exactly `true` and then \
-                      exactly `exit 3` as two separate commands. Do not combine them or run \
-                      other commands. Then reply with a short acknowledgement."
-                .to_owned(),
-        }],
-        generation: None,
-        format: Format::Text,
-        tools: vec![],
-        grants: Grants { workspace: None },
-        check: false,
-        observe: true,
-    };
-    let answer = client.complete(request, lending_tool_host(workspace)?).await?;
-    let runs: Vec<_> =
-        answer.runs.iter().map(|run| (run.command.as_str(), run.exit_status)).collect();
-    assert_eq!(runs, [("true", Some(0)), ("exit 3", Some(3))], "{:?}", answer.runs);
-    Ok(())
-}
-
 fn install_request() -> Request {
     Request {
         model: "default".to_owned(),
@@ -517,7 +481,6 @@ fn install_request() -> Request {
         tools: vec![],
         grants: Grants { workspace: None },
         check: false,
-        observe: false,
     }
 }
 

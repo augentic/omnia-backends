@@ -3666,8 +3666,9 @@ dependencies = [
 
 [[package]]
 name = "omnia"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4883cbcf017aee53cb50ba58592843948a2ecb36142b691f573511c5a94a906"
 dependencies = [
  "anyhow",
  "clap",
@@ -3766,8 +3767,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-compile"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7db20e02cac48e506568c3c945d8781adcb0b508ab08b78b34ea56771ccb930"
 dependencies = [
  "anyhow",
  "wasmtime",
@@ -3775,8 +3777,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-core"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a156588ba23eb9d26753733cc0014db3ed91438d77bf7d03f85dbf4f665b977"
 dependencies = [
  "anyhow",
  "cap-fs-ext",
@@ -3903,8 +3906,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-guest-macros"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fdfe00dd6b6c81b3e995f9373f0420f6210a2b07db027b89fd24ed7c8cca5259"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3913,8 +3917,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-host-macros"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4cb85f51a99187cd317ca2312b59f7db28ba531796ba916869f0cfeb8e8a1da4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3992,8 +3997,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-plugin"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c3f4dd4efe24a17a60e878bf2228bd0689f8e594786a9e5fb590673c30d8888"
 dependencies = [
  "anyhow",
  "cap-std",
@@ -4072,8 +4078,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-sdk"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f185ab54e9d103c2985fb070166af8d4f9c9b97dd34f310aac27eaf81055ebec"
 dependencies = [
  "anyhow",
  "axum",
@@ -4102,8 +4109,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-test"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6826403370a31670a049c0ff35276c97f88e5341e6ae3ca34a6d8922208b6e91"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4136,8 +4144,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-blobstore"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16c8296f428685ac54f0a2eece2f95fafd4bc1e395dc3d484a6dd5db26e014f7"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4151,8 +4160,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-config"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4bbce8c5890676c9d454c43221eda7f523c34270962dfc4f827a1885cbdd17c"
 dependencies = [
  "anyhow",
  "futures",
@@ -4164,8 +4174,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-docstore"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "148dd5947cc8ad3d72f14ee5bbb67289008b819409b6db4c8f59cea769942d9a"
 dependencies = [
  "anyhow",
  "futures",
@@ -4178,8 +4189,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-http"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa073b7517c13f94644e2dabbceb99b5e399f478f9cbc3f3b1b97e4e22636bb4"
 dependencies = [
  "anyhow",
  "base64ct",
@@ -4203,8 +4215,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-identity"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "99bab70e35d2e7881e3b4e20736361f1703f621eb4ec3d51a9e9336a2ff36ef5"
 dependencies = [
  "anyhow",
  "futures",
@@ -4217,8 +4230,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-keyvalue"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f17f70fbff2eee4d490eb3dd31f22019166f0e88d8daa18bbadba3defaebfae"
 dependencies = [
  "anyhow",
  "futures",
@@ -4231,8 +4245,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-messaging"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfcff4f09c4fef5d19a0bafc9ef46825b238dc76b2676b16c324d729421876b0"
 dependencies = [
  "anyhow",
  "futures",
@@ -4247,8 +4262,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-model"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20986123279b1a86f16e58134df193161993783ee970e3d8b518a8e33ba49d72"
 dependencies = [
  "anyhow",
  "cap-std",
@@ -4265,8 +4281,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-otel"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c1da4025d936162599a084e22bf5cc53e43d507776c2a66991fb5b7faec9e7e"
 dependencies = [
  "anyhow",
  "futures",
@@ -4283,8 +4300,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-sql"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "417010adc30264dc71818e237ca6b3777d4384e4a025ae2661403759c330dca6"
 dependencies = [
  "anyhow",
  "futures",
@@ -4300,8 +4318,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-types"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "386f622f60e1ad7a193d8c5d14d23f931c6b0795d6173d562a14fba96fe8348d"
 dependencies = [
  "anyhow",
  "omnia-core",
@@ -4310,8 +4329,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-vault"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f8468f7dfcc7ddd72311790a6c9eb693ec3cb8b092e8b1bc885651de4297c63"
 dependencies = [
  "anyhow",
  "futures",
@@ -4324,8 +4344,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-vcs"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdb8af12deef0ebd8eee403ff2136b02c9a85745e8f20f2972946877b5c6568a"
 dependencies = [
  "anyhow",
  "cap-std",
@@ -4338,8 +4359,9 @@ dependencies = [
 
 [[package]]
 name = "omnia-wasi-websocket"
-version = "0.40.0"
-source = "git+https://github.com/augentic/omnia.git#546ca0e68ac59f26b100d80f2d558b11f1e2626d"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "208b405e61d7e8b4e50d76aee5339142f942878c3354027a32c1cfa04f6fb7df"
 dependencies = [
  "anyhow",
  "dashmap 6.2.1",
@@ -4849,7 +4871,7 @@ version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be769465445e8c1474e9c5dac2018218498557af32d9ed057325ec9a41ae81bf"
 dependencies = [
- "heck 0.5.0",
+ "heck 0.4.1",
  "itertools 0.14.0",
  "log",
  "multimap",

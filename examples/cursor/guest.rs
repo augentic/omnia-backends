@@ -52,7 +52,6 @@ impl wasip3::exports::cli::run::Guest for CliGuest {
             }],
             grants: Grants { workspace },
             check: false,
-            observe: false,
         };
 
         // open the model the deployment binds as `default`

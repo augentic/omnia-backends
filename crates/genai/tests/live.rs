@@ -102,7 +102,6 @@ fn lookup_request() -> Request {
         }],
         grants: Grants { workspace: None },
         check: false,
-        observe: false,
     }
 }
 
@@ -228,7 +227,6 @@ fn shell_request() -> Request {
             }),
         },
         check: false,
-        observe: false,
     }
 }
 
@@ -310,7 +308,6 @@ fn check_request() -> Request {
         tools: vec![],
         grants: Grants { workspace: None },
         check: true,
-        observe: false,
     }
 }
 
@@ -335,7 +332,6 @@ fn workspace_request() -> Request {
         tools: vec![],
         grants: Grants { workspace: None },
         check: false,
-        observe: false,
     }
 }
 

@@ -213,7 +213,9 @@ In this repository the register is the one `crates/cursor/src/{worker,pool,failu
 
 ## Git
 
-Never `git commit`, `git push`, open or close a pull request, or delete a branch — in this repository or in any sibling checkout — unless the maintainer lifts this for the session, explicitly and for named work. Leave every change uncommitted in the working tree; the maintainer reviews and commits. No plan or to-do list carries a commit, push, or PR step, and an instruction to complete every step does not override this.
+During implementation, leave changes uncommitted. A maintainer's invocation of `/merge` (including the **Merge Changes** action) is explicit authorization for that session and the work identified by the thread. No separate confirmation is required. Follow the merge runbook to sign and sign off the intended commits, push the topic branch, open or update its pull request, and push in-scope CI or review fixes to that same branch.
+
+This authorization does not include pushing directly to `main` or a release branch, force-pushing, merging or closing the pull request, enabling auto-merge, or deleting a branch. Outside `/merge`, never commit, push, open or close a pull request, or delete a branch, in this repository or a sibling checkout, unless the maintainer explicitly authorizes the named work for this session. Do not put these actions in a plan or to-do list. Approval to complete a plan is not Git authorization.
 
 ## Issues
 
@@ -231,6 +233,12 @@ When you implement an issue on your own, check its claims the same way, but neve
 ## Testing
 
 Tests drive the public boundary: a behaviour is asserted through what a user of the product or crate can reach, over scripted doubles rather than a live filesystem, network, or model, never through private internals. A suite below the root survives only for an independent library contract; a unit test only for a branch no public boundary reaches. A test fn names the scenario (`gen_spec`, `no_sources`), never the outcome. Scripted doubles are strict: script exactly the exchanges a run consumes.
+
+## Pull request checks
+
+During `/merge`, report the checks the implementation ran, with the revision they ran on; do not require a second local suite for submission or repair. The following checks must pass on the actual PR head: `ci / Format`, `ci / Clippy`, `ci / Test`, `ci / Docs`, `ci / Deny` and `ci / Vet`.
+
+CodeQL and automated reviews (Claude Code Review, Cursor Bugbot and Codex) are informational. Read their findings even when the check is neutral. Wait for reviews in progress and address actionable findings before reporting green. Green checks do not replace maintainer approval.
 
 ## Commands
 

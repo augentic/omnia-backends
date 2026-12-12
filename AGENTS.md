@@ -215,7 +215,7 @@ In this repository the register is the one `crates/cursor/src/{worker,pool,failu
 
 During implementation, leave changes uncommitted. A maintainer's invocation of `/merge` (including the **Merge Changes** action) is explicit authorization for that session and the work identified by the thread. No separate confirmation is required. Follow the merge runbook to sign and sign off the intended commits, push the topic branch, open or update its pull request, and push in-scope CI or review fixes to that same branch.
 
-This authorization does not include pushing directly to `main` or a release branch, force-pushing, merging or closing the pull request, enabling auto-merge, or deleting a branch. Outside `/merge`, do not commit, push, or open a pull request without explicit maintainer authorization for the named work.
+This authorization does not include pushing directly to `main` or a release branch, force-pushing, merging or closing the pull request, enabling auto-merge, or deleting a branch. Outside `/merge`, never commit, push, open or close a pull request, or delete a branch, in this repository or a sibling checkout, unless the maintainer explicitly authorizes the named work for this session. Do not put these actions in a plan or to-do list. Approval to complete a plan is not Git authorization.
 
 ## Issues
 

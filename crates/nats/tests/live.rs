@@ -1,6 +1,6 @@
-//! Live publish, key-value, and blob containers for the NATS backend, driven
-//! through the `omnia:messaging`, `omnia:keyvalue`, and `omnia:blobstore`
-//! host boundaries.
+//! Live publish and request, key-value, and blob containers for the NATS
+//! backend, driven through the `omnia:messaging`, `omnia:keyvalue`, and
+//! `omnia:blobstore` host boundaries.
 //!
 //! Beside the `omnia_test::contract::state` and `omnia_test::contract::blob`
 //! rows and the refused conditional writes from a real guest, the key-value
@@ -19,8 +19,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_nats::jetstream::{self, kv};
+use futures::StreamExt;
 use omnia::{Connect, ExitStatus};
 use omnia_nats::{Client, ConnectOptions};
 use omnia_test::host::{Backends, Deployment};
@@ -28,8 +29,9 @@ use omnia_wasi_blobstore::{BlobStoreClient, WasiBlobStore};
 use omnia_wasi_keyvalue::{
     Bucket, Entry, Error, KeyValueClient, Lifetime, Precondition, WasiKeyValue,
 };
-use omnia_wasi_messaging::{Endpoint, Message, MessagingClient};
+use omnia_wasi_messaging::{Endpoint, Error as MessagingError, Message, MessagingClient};
 use tokio::task::JoinSet;
+use tokio::time::{Instant, timeout};
 
 // Every keyvalue and blobstore program in `crates/test-programs` must have a
 // matching test here; a new program without one fails to compile.
@@ -57,6 +59,59 @@ async fn publish() -> Result<()> {
     let producer: Arc<dyn Endpoint> = MessagingClient::endpoint(&backend).await?;
 
     producer.send("omnia.live".to_owned(), Message::new(b"omnia-live".to_vec())).await?;
+    Ok(())
+}
+
+// Receiving a marker on the silent topic confirms the broker installed the
+// subscription before requests arrive on the second connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable NATS server (NATS_ADDR); run with --run-ignored"]
+async fn request_unanswered() -> Result<()> {
+    let prefix = format!("{}.", unique("omnia.live"));
+    let mut options = ConnectOptions::load_env()?;
+    options.topic_prefix = Some(prefix.clone());
+    let nats = async_nats::connect(&options.address).await?;
+    let backend = Client::connect_with(options).await?;
+    let requester: Arc<dyn Endpoint> = MessagingClient::endpoint(&backend).await?;
+
+    let silent = "guest.silent";
+    let subject = format!("{prefix}{silent}");
+    let mut subscriber = nats.subscribe(subject.clone()).await?;
+    nats.publish(subject, "ready".into()).await?;
+    let guard = Duration::from_secs(2);
+    let marker = timeout(guard, subscriber.next())
+        .await
+        .context("timed out waiting for subscription readiness")?
+        .context("subscription closed before the readiness marker arrived")?;
+    assert_eq!(marker.payload.as_ref(), b"ready");
+
+    let short = Duration::from_millis(200);
+    for (topic, reply_timeout, earliest, latest) in [
+        ("guest.unheard", Some(short), Duration::ZERO, guard),
+        (silent, Some(short), short / 2, guard),
+        (silent, None, Duration::from_secs(8), Duration::from_secs(15)),
+    ] {
+        let request =
+            requester.request(topic.to_owned(), Message::new(b"ping".to_vec()), reply_timeout);
+        let start = Instant::now();
+        let err = timeout(latest, request)
+            .await
+            .with_context(|| {
+                format!("request to `{topic}` with {reply_timeout:?} outlived {latest:?}")
+            })?
+            .expect_err("an unanswered request");
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= earliest,
+            "request to `{topic}` with {reply_timeout:?} took {elapsed:?}"
+        );
+        let err = MessagingError::from(err);
+        let MessagingError::Unavailable(detail) = err else {
+            panic!("expected unavailable for `{topic}`, got {err:?}");
+        };
+        assert!(detail.contains(topic), "missing guest topic `{topic}` in {detail:?}");
+        assert!(!detail.contains(&prefix), "broker prefix in {detail:?}");
+    }
     Ok(())
 }
 

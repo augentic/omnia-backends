@@ -3,10 +3,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow};
+use async_nats::{RequestError, RequestErrorKind};
 use futures::future::FutureExt;
 use futures::stream::{self, StreamExt};
 use omnia::FutureResult;
-use omnia_wasi_messaging::{Endpoint, Handler, Message, MessagingClient, Metadata, dispatch};
+use omnia_wasi_messaging::{
+    Endpoint, Error, Handler, Message, MessagingClient, Metadata, dispatch,
+};
 
 use crate::Client;
 
@@ -67,21 +70,35 @@ impl Endpoint for Client {
         &self, topic: String, message: Message, timeout: Option<Duration>,
     ) -> FutureResult<Message> {
         let client = self.inner.clone();
-        let topic = format!("{}{topic}", self.topic_prefix);
+        let subject = format!("{}{topic}", self.topic_prefix);
 
         async move {
             let nats_headers = message.metadata.as_ref().map_or_default(nats_headers);
 
-            let request = async_nats::Request::new()
-                .payload(message.payload.into())
-                .headers(nats_headers)
-                .timeout(timeout);
+            // leave the client's default timeout in place when the guest sets none
+            let mut request =
+                async_nats::Request::new().payload(message.payload.into()).headers(nats_headers);
+            if let Some(timeout) = timeout {
+                request = request.timeout(Some(timeout));
+            }
 
-            let nats_msg =
-                client.send_request(topic, request).await.context("failed to send request")?;
+            let nats_msg = client
+                .send_request(subject, request)
+                .await
+                .map_err(|err| request_failure(err, &topic))?;
             Ok(from_nats(nats_msg, "").expect("empty prefix matches every subject"))
         }
         .boxed()
+    }
+}
+
+// `unavailable` when nothing answered; any other failure stays `other`
+fn request_failure(err: RequestError, topic: &str) -> anyhow::Error {
+    match err.kind() {
+        RequestErrorKind::TimedOut | RequestErrorKind::NoResponders => {
+            Error::Unavailable(format!("no reply to a request on `{topic}`: {err}")).into()
+        }
+        _ => anyhow::Error::new(err).context(format!("requesting on `{topic}`")),
     }
 }
 

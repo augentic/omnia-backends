@@ -9,6 +9,14 @@ Uses `async-nats` with JetStream for key-value and object store capabilities. Su
 
 MSRV: Rust 1.100
 
+## Messaging
+
+- **Requests.** The guest's timeout bounds the wait for a reply, not the wait
+  for space in the NATS client's send queue. With no guest timeout, the client
+  waits up to 10 seconds for a reply. If no subscriber is listening or no reply
+  arrives in time, the request fails with `unavailable`. Other NATS request
+  failures are `other`.
+
 ## Key-value
 
 - **Buckets.** A guest opens only the buckets `KEYVALUE_BUCKETS` declares, and any
@@ -111,7 +119,8 @@ let client = Client::connect_with(options).await?;
 ## Live tests
 
 [`tests/live.rs`](tests/live.rs) exercises the `wasi-messaging`, `omnia:keyvalue`,
-and `wasi-blobstore` boundaries against a real server. `keyvalue_state_store` and
+and `wasi-blobstore` boundaries against a real server. `request_unanswered` checks
+the reply timeouts and the topic reported to the guest. `keyvalue_state_store` and
 `blobstore_blob_store` run the shared `omnia_test::contract` `state` and `blob` rows from
 a real guest, the latter covering the container rules above. `blobstore_conditional` runs
 the conditional blob writes and deletes from a real guest, which expects both preconditions

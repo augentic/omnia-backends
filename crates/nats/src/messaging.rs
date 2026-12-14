@@ -1,9 +1,10 @@
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow};
-use async_nats::{RequestError, RequestErrorKind};
+use async_nats::{HeaderMap, HeaderName, HeaderValue, RequestError, RequestErrorKind};
 use futures::future::FutureExt;
 use futures::stream::{self, StreamExt};
 use omnia::FutureResult;
@@ -56,7 +57,7 @@ impl Endpoint for Client {
                     .await
                     .context("failed to publish")?,
                 Some(metadata) => client
-                    .publish_with_headers(topic, nats_headers(metadata), message.payload.into())
+                    .publish_with_headers(topic, nats_headers(metadata)?, message.payload.into())
                     .await
                     .context("failed to publish")?,
             }
@@ -73,11 +74,12 @@ impl Endpoint for Client {
         let subject = format!("{}{topic}", self.topic_prefix);
 
         async move {
-            let nats_headers = message.metadata.as_ref().map_or_default(nats_headers);
+            let headers =
+                message.metadata.as_ref().map(nats_headers).transpose()?.unwrap_or_default();
 
             // leave the client's default timeout in place when the guest sets none
             let mut request =
-                async_nats::Request::new().payload(message.payload.into()).headers(nats_headers);
+                async_nats::Request::new().payload(message.payload.into()).headers(headers);
             if let Some(timeout) = timeout {
                 request = request.timeout(Some(timeout));
             }
@@ -120,10 +122,23 @@ fn from_nats(msg: async_nats::Message, prefix: &str) -> Option<Message> {
     Some(message)
 }
 
-fn nats_headers(metadata: &Metadata) -> async_nats::HeaderMap {
-    let mut headers = async_nats::HeaderMap::new();
-    for (k, v) in metadata {
-        headers.insert(k.as_str(), v.as_str());
+// The client accepts an empty name, but the HTTP/1 header format requires
+// at least one character. Keep values out of errors because they may be secret.
+fn nats_headers(metadata: &Metadata) -> Result<HeaderMap, Error> {
+    let mut headers = HeaderMap::new();
+    for (name, value) in metadata {
+        if name.is_empty() {
+            return Err(Error::Unsupported(format!("empty metadata name {name:?}")));
+        }
+
+        let header_name = HeaderName::from_str(name)
+            .map_err(|_invalid| Error::Unsupported(format!("invalid NATS header name {name:?}")))?;
+        let header_value = HeaderValue::from_str(value).map_err(|_line_break| {
+            Error::Unsupported(format!(
+                "metadata entry {name:?} contains a carriage return or line feed"
+            ))
+        })?;
+        headers.insert(header_name, header_value);
     }
-    headers
+    Ok(headers)
 }

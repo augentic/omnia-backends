@@ -111,7 +111,9 @@ let client = Client::connect_with(options).await?;
   minute is up.
 - `mismatched_types` binds a value to a parameter of another type and reads
   that value back.
-- `empty_select` reads the column names of a query that selects no rows.
+- `empty_select` reads the column names of an empty result with a zero-byte limit.
+- `query_limits` accepts two rows at their combined byte size and rejects
+  the same result with one byte less or a zero-byte limit.
 - The round trips are the acceptance gate for the `into_param` /
   `into_wasi_row` mapping pair: scalar, temporal, JSON, binary, and null
   values, uint64 overflow, and `execute` affected counts.

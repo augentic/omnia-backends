@@ -4,6 +4,10 @@ Unreleased
 
 ### Breaking
 
+- `omnia-postgres` targets Omnia 0.40.0. Direct Rust callers now pass limits to
+  `Connection::query` and read `columns` and `rows` from the returned `ResultSet`.
+  Guest queries and results are unchanged
+  ([#286](https://github.com/augentic/omnia-backends/issues/286)).
 - `omnia-nats` fails a send or request whose metadata value holds a carriage
   return or line feed with `unsupported`. Previously each was sent as a space
   ([#268](https://github.com/augentic/omnia-backends/issues/268)).

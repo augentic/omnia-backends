@@ -40,14 +40,13 @@ async fn connect() -> Result<Arc<dyn Connection>> {
     Client::connect().await?.open("default".to_owned()).await
 }
 
-// The generated `Value` has no `PartialEq`; compare debug renderings.
 fn assert_field(row: &Row, name: &str, expected: &Value) {
     let field = row
         .fields
         .iter()
         .find(|f| f.name == name)
         .unwrap_or_else(|| panic!("column '{name}' missing from row"));
-    assert_eq!(format!("{:?}", field.value), format!("{expected:?}"), "column '{name}' round-trip");
+    assert_eq!(&field.value, expected, "column '{name}' round-trip");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -128,8 +127,10 @@ async fn scalar_types() -> Result<()> {
                 Value::Binary(Some(vec![0x00, 0x01, 0xFF])),
                 Value::Uint64(Some(100)),
             ],
+            Limits::default(),
         )
-        .await?;
+        .await?
+        .rows;
 
     assert_eq!(rows.len(), 1, "one row returned");
     let row = &rows[0];
@@ -174,8 +175,10 @@ async fn mismatched_types() -> Result<()> {
                 Value::Double(Some(f64::INFINITY)),
                 Value::Double(Some(f64::NEG_INFINITY)),
             ],
+            Limits::default(),
         )
-        .await?;
+        .await?
+        .rows;
 
     assert_eq!(rows.len(), 1, "one row returned");
     let row = &rows[0];
@@ -199,10 +202,40 @@ async fn mismatched_types() -> Result<()> {
 #[ignore = "live: needs a reachable Postgres (POSTGRES_URL); run with --run-ignored"]
 async fn empty_select() -> Result<()> {
     let conn = connect().await?;
-    let selected =
-        conn.select("SELECT 1 AS one, 'x' AS two WHERE false".to_owned(), vec![]).await?;
+    let selected = conn
+        .query(
+            "SELECT 1 AS one, 'x' AS two WHERE false".to_owned(),
+            vec![],
+            Limits { max_bytes: 0 },
+        )
+        .await?;
     assert_eq!(selected.columns, ["one", "two"]);
     assert!(selected.rows.is_empty(), "{:?}", selected.rows);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Postgres (POSTGRES_URL); run with --run-ignored"]
+async fn query_limits() -> Result<()> {
+    let conn = connect().await?;
+    let sql = "SELECT n FROM generate_series(1, 2) AS n ORDER BY n";
+    let result = conn.query(sql.to_owned(), vec![], Limits::default()).await?;
+    assert_eq!(result.rows.len(), 2);
+    let size = result.rows.iter().map(Row::byte_size).sum::<u64>();
+
+    let exact = conn.query(sql.to_owned(), vec![], Limits { max_bytes: size }).await?;
+    assert_eq!(exact, result);
+
+    for max_bytes in [size - 1, 0] {
+        let err = conn
+            .query(sql.to_owned(), vec![], Limits { max_bytes })
+            .await
+            .expect_err("the result exceeds the byte limit");
+        assert!(
+            matches!(err.downcast_ref::<Error>(), Some(Error::Invalid(_))),
+            "{max_bytes}: {err}"
+        );
+    }
     Ok(())
 }
 
@@ -227,8 +260,10 @@ async fn temporal_and_json() -> Result<()> {
                 Value::Str(Some(json.to_owned())),
                 Value::Str(Some(json.to_owned())),
             ],
+            Limits::default(),
         )
-        .await?;
+        .await?
+        .rows;
 
     assert_eq!(rows.len(), 1, "one row returned");
     let row = &rows[0];
@@ -268,8 +303,10 @@ async fn nulls() -> Result<()> {
                 Value::Binary(None),
                 Value::Str(None),
             ],
+            Limits::default(),
         )
-        .await?;
+        .await?
+        .rows;
 
     assert_eq!(rows.len(), 1, "one row returned");
     let row = &rows[0];
@@ -287,7 +324,11 @@ async fn uint64_overflow() -> Result<()> {
     let conn = connect().await?;
 
     let err = conn
-        .query("SELECT $1::int8 AS n".to_owned(), vec![Value::Uint64(Some(u64::MAX))])
+        .query(
+            "SELECT $1::int8 AS n".to_owned(),
+            vec![Value::Uint64(Some(u64::MAX))],
+            Limits::default(),
+        )
         .await
         .expect_err("u64::MAX cannot clamp into int8");
     assert!(matches!(err.downcast_ref::<Error>(), Some(Error::Invalid(_))), "{err}");
@@ -327,7 +368,10 @@ async fn execute_affected_counts() -> Result<()> {
         .await?;
     assert_eq!(updated, 2, "both rows updated");
 
-    let rows = conn.query("SELECT id, label FROM live_exec ORDER BY id".to_owned(), vec![]).await?;
+    let rows = conn
+        .query("SELECT id, label FROM live_exec ORDER BY id".to_owned(), vec![], Limits::default())
+        .await?
+        .rows;
     assert_eq!(rows.len(), 2, "both rows read back");
     assert_field(&rows[0], "id", &Value::Int32(Some(1)));
     assert_field(&rows[0], "label", &Value::Str(Some("one!".to_owned())));
@@ -347,7 +391,7 @@ async fn secret_params() -> Result<()> {
     let conn = connect().await?;
     let secret = || vec![Value::Str(Some(SECRET.to_owned()))];
 
-    conn.query("SELECT $1::text AS secret".to_owned(), secret()).await?;
+    conn.query("SELECT $1::text AS secret".to_owned(), secret(), Limits::default()).await?;
     conn.execute("CREATE TEMP TABLE live_secrets (secret text)".to_owned(), vec![]).await?;
     conn.execute("INSERT INTO live_secrets (secret) VALUES ($1)".to_owned(), secret()).await?;
     conn.batch(vec![statement("UPDATE live_secrets SET secret = $1", secret())]).await?;
@@ -394,7 +438,10 @@ async fn batch_abandoned() -> Result<()> {
     assert_eq!(backend_pid(&conn).await?, pid, "the follow-up ran on another session");
     drop(conn);
 
-    let rows = observer.query("SELECT id FROM abandoned_items".to_owned(), vec![]).await?;
+    let rows = observer
+        .query("SELECT id FROM abandoned_items".to_owned(), vec![], Limits::default())
+        .await?
+        .rows;
     assert_eq!(rows.len(), 1, "the observer read {rows:?}");
     assert_field(&rows[0], "id", &Value::Int64(Some(2)));
     observer.execute("DROP TABLE abandoned_items".to_owned(), vec![]).await?;
@@ -402,7 +449,10 @@ async fn batch_abandoned() -> Result<()> {
 }
 
 async fn backend_pid(conn: &Arc<dyn Connection>) -> Result<i32> {
-    let rows = conn.query("SELECT pg_backend_pid() AS pid".to_owned(), vec![]).await?;
+    let rows = conn
+        .query("SELECT pg_backend_pid() AS pid".to_owned(), vec![], Limits::default())
+        .await?
+        .rows;
     let Value::Int32(Some(pid)) = rows[0].fields[0].value else {
         panic!("pg_backend_pid() is int4, got {:?}", rows[0].fields[0].value);
     };
@@ -425,7 +475,10 @@ async fn error_kinds() -> Result<()> {
     assert!(matches!(err.downcast_ref::<Error>(), Some(Error::NotFound(_))), "{err}");
 
     let conn = client.open("default".to_owned()).await?;
-    let err = conn.query("SELEKT 1".to_owned(), vec![]).await.expect_err("a misspelt query runs");
+    let err = conn
+        .query("SELEKT 1".to_owned(), vec![], Limits::default())
+        .await
+        .expect_err("a misspelt query runs");
     assert!(matches!(err.downcast_ref::<Error>(), Some(Error::Invalid(_))), "{err}");
 
     let err = conn
@@ -455,7 +508,7 @@ async fn error_kinds() -> Result<()> {
         ("SELECT $1::date", Value::Int32(Some(7))),
     ];
     for (sql, value) in mismatches {
-        let err = conn.query(sql.to_owned(), vec![value]).await.expect_err(sql);
+        let err = conn.query(sql.to_owned(), vec![value], Limits::default()).await.expect_err(sql);
         let names_parameter = matches!(
             err.downcast_ref::<Error>(),
             Some(Error::Invalid(message)) if message.contains("$1")
@@ -479,12 +532,18 @@ async fn terminated_backend() -> Result<()> {
         .query(
             "SELECT pg_terminate_backend($1, 5000) AS killed".to_owned(),
             vec![Value::Int32(Some(pid))],
+            Limits::default(),
         )
-        .await?;
+        .await?
+        .rows;
     assert_field(&killed[0], "killed", &Value::Boolean(Some(true)));
 
-    let rows =
-        client.open("default".to_owned()).await?.query("SELECT 1".to_owned(), vec![]).await?;
+    let rows = client
+        .open("default".to_owned())
+        .await?
+        .query("SELECT 1".to_owned(), vec![], Limits::default())
+        .await?
+        .rows;
     assert_eq!(rows.len(), 1, "the next checkout replaces the terminated session");
     Ok(())
 }

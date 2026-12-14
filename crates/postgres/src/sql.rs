@@ -100,14 +100,12 @@ struct PostgresConnection {
     tls: Tls,
 }
 
-impl PostgresConnection {
+impl Connection for PostgresConnection {
     // A statement whose rows stop being read, past `limits` or at a row that
     // does not convert, is cancelled, so a rollback on the session does not
     // wait behind the rest of its result. The stream is dropped first, since
     // the server acts on a cancel only once its pending write completes.
-    fn fetch(
-        &self, sql: String, params: Vec<Value>, limits: Option<Limits>,
-    ) -> FutureResult<ResultSet> {
+    fn query(&self, sql: String, params: Vec<Value>, limits: Limits) -> FutureResult<ResultSet> {
         tracing::debug!("query: {sql}, {} params", params.len());
         let session = Arc::clone(&self.session);
         let tls = self.tls.clone();
@@ -124,7 +122,7 @@ impl PostgresConnection {
 
             let mut rows = Vec::new();
             let mut size = 0_u64;
-            let stopped = loop {
+            let cancel_reason = loop {
                 let Some(row) = stream.try_next().await.map_err(failed)? else {
                     break None;
                 };
@@ -133,9 +131,7 @@ impl PostgresConnection {
                     Err(err) => break Some(err),
                 };
                 size = size.saturating_add(row.byte_size());
-                if let Some(limits) = limits
-                    && size > limits.max_bytes
-                {
+                if size > limits.max_bytes {
                     let message = format!(
                         "the result passes its backend's limit of {} bytes",
                         limits.max_bytes
@@ -144,7 +140,7 @@ impl PostgresConnection {
                 }
                 rows.push(row);
             };
-            if let Some(err) = stopped {
+            if let Some(err) = cancel_reason {
                 drop(stream);
                 tls.cancel(&session.cancel_token()).await;
                 return Err(err);
@@ -155,23 +151,6 @@ impl PostgresConnection {
             Ok(ResultSet { columns, rows })
         }
         .boxed()
-    }
-}
-
-impl Connection for PostgresConnection {
-    fn query(&self, sql: String, params: Vec<Value>) -> FutureResult<Vec<Row>> {
-        let selected = self.fetch(sql, params, None);
-        async move { Ok(selected.await?.rows) }.boxed()
-    }
-
-    fn select(&self, sql: String, params: Vec<Value>) -> FutureResult<ResultSet> {
-        self.fetch(sql, params, None)
-    }
-
-    fn select_within(
-        &self, sql: String, params: Vec<Value>, limits: Limits,
-    ) -> FutureResult<ResultSet> {
-        self.fetch(sql, params, Some(limits))
     }
 
     fn execute(&self, sql: String, params: Vec<Value>) -> FutureResult<u64> {

@@ -11,6 +11,12 @@ MSRV: Rust 1.100
 
 ## Messaging
 
+- **Metadata.** Each entry travels as a NATS header. Names must be non-empty
+  and contain only visible ASCII characters other than `:`. Values must not
+  contain a carriage return or line feed. If any entry breaks these rules,
+  the send or request fails with `unsupported` and nothing is published.
+  The error names the entry but omits its value. Deliveries and replies
+  carry their headers as metadata.
 - **Requests.** The guest's timeout bounds the wait for a reply, not the wait
   for space in the NATS client's send queue. With no guest timeout, the client
   waits up to 10 seconds for a reply. If no subscriber is listening or no reply
@@ -124,7 +130,10 @@ the reply timeouts and the topic reported to the guest. `keyvalue_state_store` a
 `blobstore_blob_store` run the shared `omnia_test::contract` `state` and `blob` rows from
 a real guest, the latter covering the container rules above. `blobstore_conditional` runs
 the conditional blob writes and deletes from a real guest, which expects both preconditions
-refused. The other key-value tests
+refused. `metadata`, `delivery` and `request_metadata` carry metadata through a send, a
+delivery under a topic prefix with its reply address, and a request and its reply.
+`uncarried_metadata` checks that each entry NATS cannot carry fails with `unsupported` and
+nothing is published. The other key-value tests
 cover the atomics under contention and a bucket gaining per-message TTL when
 opened. Every test is `#[ignore]`d so it never runs in CI.
 

@@ -2,7 +2,18 @@
 
 Unreleased
 
+### Breaking
+
+- `omnia-nats` fails a send or request whose metadata value holds a carriage
+  return or line feed with `unsupported`. Previously each was sent as a space
+  ([#268](https://github.com/augentic/omnia-backends/issues/268)).
+
 ### Fixed
+
+- `omnia-nats` returns `unsupported` for a send or request if a metadata name
+  is empty, contains `:` or uses characters outside visible ASCII. Previously
+  the backend sent empty names and panicked on other invalid names
+  ([#268](https://github.com/augentic/omnia-backends/issues/268)).
 
 - `omnia-nats` fails a request nothing answers, or one no subscriber hears,
   with `unavailable`, where it failed with `other`. An HTTP guest that passes

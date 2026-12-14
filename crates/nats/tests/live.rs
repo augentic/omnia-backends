@@ -16,12 +16,15 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use async_nats::jetstream::{self, kv};
-use futures::StreamExt;
+use async_nats::{HeaderMap, HeaderValue, Subscriber};
+use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt};
 use omnia::{Connect, ExitStatus};
 use omnia_nats::{Client, ConnectOptions};
 use omnia_test::host::{Backends, Deployment};
@@ -29,7 +32,10 @@ use omnia_wasi_blobstore::{BlobStoreClient, WasiBlobStore};
 use omnia_wasi_keyvalue::{
     Bucket, Entry, Error, KeyValueClient, Lifetime, Precondition, WasiKeyValue,
 };
-use omnia_wasi_messaging::{Endpoint, Error as MessagingError, Message, MessagingClient};
+use omnia_wasi_messaging::{
+    Endpoint, Error as MessagingError, HandleError, Handler, Message, MessagingClient, Metadata,
+};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
 
@@ -39,6 +45,10 @@ test_programs::foreach_keyvalue!();
 test_programs::foreach_blobstore!();
 
 const LEGACY: &str = "omnia-legacy";
+
+// NATS also carries names outside the portable lowercase subset.
+const ENTRIES: [(&str, &str); 2] =
+    [("trace-id", "4bf92f3577b34da6"), ("Mixed_Case", "a value: with spaces, and punctuation!")];
 
 async fn connect(mut options: ConnectOptions, buckets: &[&str]) -> Result<Client> {
     options.buckets = buckets.iter().map(|&bucket| bucket.to_owned()).collect();
@@ -62,29 +72,14 @@ async fn publish() -> Result<()> {
     Ok(())
 }
 
-// Receiving a marker on the silent topic confirms the broker installed the
-// subscription before requests arrive on the second connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live: needs a reachable NATS server (NATS_ADDR); run with --run-ignored"]
 async fn request_unanswered() -> Result<()> {
-    let prefix = format!("{}.", unique("omnia.live"));
-    let mut options = ConnectOptions::load_env()?;
-    options.topic_prefix = Some(prefix.clone());
-    let nats = async_nats::connect(&options.address).await?;
-    let backend = Client::connect_with(options).await?;
-    let requester: Arc<dyn Endpoint> = MessagingClient::endpoint(&backend).await?;
-
+    let (prefix, nats, requester) = prefixed(None).await?;
     let silent = "guest.silent";
-    let subject = format!("{prefix}{silent}");
-    let mut subscriber = nats.subscribe(subject.clone()).await?;
-    nats.publish(subject, "ready".into()).await?;
-    let guard = Duration::from_secs(2);
-    let marker = timeout(guard, subscriber.next())
-        .await
-        .context("timed out waiting for subscription readiness")?
-        .context("subscription closed before the readiness marker arrived")?;
-    assert_eq!(marker.payload.as_ref(), b"ready");
+    let _subscriber = subscribed(&nats, format!("{prefix}{silent}")).await?;
 
+    let guard = Duration::from_secs(2);
     let short = Duration::from_millis(200);
     for (topic, reply_timeout, earliest, latest) in [
         ("guest.unheard", Some(short), Duration::ZERO, guard),
@@ -112,6 +107,128 @@ async fn request_unanswered() -> Result<()> {
         assert!(detail.contains(topic), "missing guest topic `{topic}` in {detail:?}");
         assert!(!detail.contains(&prefix), "broker prefix in {detail:?}");
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable NATS server (NATS_ADDR); run with --run-ignored"]
+async fn metadata() -> Result<()> {
+    let topic = "guest.metadata";
+    let (prefix, nats, sender) = prefixed(None).await?;
+    let mut subscriber = subscribed(&nats, format!("{prefix}{topic}")).await?;
+
+    sender.send(topic.to_owned(), with_metadata(&ENTRIES)).await?;
+    let received = next(&mut subscriber).await?;
+    let headers = received.headers.context("a message without headers")?;
+    for (name, value) in ENTRIES {
+        assert_eq!(headers.get(name).map(HeaderValue::as_str), Some(value), "header `{name}`");
+    }
+    assert_eq!(headers.iter().count(), ENTRIES.len(), "{headers:?}");
+    Ok(())
+}
+
+// `consume` gives no signal once the server holds its subscription, so the
+// raw client publishes until the handler records a delivery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable NATS server (NATS_ADDR); run with --run-ignored"]
+async fn delivery() -> Result<()> {
+    let topic = "guest.delivery";
+    let (prefix, nats, consumer) = prefixed(Some(vec![topic.to_owned()])).await?;
+    let (recorder, mut delivered, stop) = Recorder::new();
+    let consuming = tokio::spawn(consumer.consume(Arc::new(recorder)));
+
+    let mut headers = HeaderMap::new();
+    for (name, value) in ENTRIES {
+        headers.insert(name, value);
+    }
+    let subject = format!("{prefix}{topic}");
+    let reply = format!("{prefix}guest.reply");
+    let deliver = async {
+        loop {
+            nats.publish_with_reply_and_headers(
+                subject.clone(),
+                reply.clone(),
+                headers.clone(),
+                "delivered".into(),
+            )
+            .await?;
+            if let Ok(message) = timeout(Duration::from_millis(100), delivered.recv()).await {
+                return message.context("consumer stopped before delivery");
+            }
+        }
+    };
+    let message = timeout(Duration::from_secs(5), deliver).await.context("nothing delivered")??;
+
+    assert_eq!(message.topic, topic);
+    assert_eq!(message.payload, b"delivered");
+    assert_eq!(message.metadata, Some(as_metadata(&ENTRIES)));
+    assert_eq!(message.reply, Some(reply));
+
+    stop.send_replace(true);
+    let joined =
+        timeout(Duration::from_secs(2), consuming).await.context("consumer did not stop")?;
+    joined.context("consumer task failed")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable NATS server (NATS_ADDR); run with --run-ignored"]
+async fn request_metadata() -> Result<()> {
+    let topic = "guest.echo";
+    let (prefix, nats, requester) = prefixed(None).await?;
+    let mut responder = subscribed(&nats, format!("{prefix}{topic}")).await?;
+    let echo = tokio::spawn(async move {
+        let request = next(&mut responder).await?;
+        let reply = request.reply.context("a request without a reply address")?;
+        let headers = request.headers.context("a request without headers")?;
+        nats.publish_with_headers(reply, headers, request.payload).await?;
+        nats.flush().await?;
+        anyhow::Ok(())
+    });
+
+    let message = with_metadata(&ENTRIES);
+    let reply = requester.request(topic.to_owned(), message, Some(Duration::from_secs(2))).await?;
+    echo.await??;
+    assert_eq!(reply.payload, b"omnia-live");
+    assert_eq!(reply.metadata, Some(as_metadata(&ENTRIES)));
+    Ok(())
+}
+
+// Every call shares the backend's one connection, which keeps their order, so
+// a refused entry that went out would reach the subscriber before the marker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable NATS server (NATS_ADDR); run with --run-ignored"]
+async fn uncarried_metadata() -> Result<()> {
+    let topic = "guest.refused";
+    let (prefix, nats, sender) = prefixed(None).await?;
+    let mut subscriber = subscribed(&nats, format!("{prefix}{topic}")).await?;
+
+    let secret = "a-secret";
+    for (name, value) in [
+        ("", secret),
+        ("bad name", secret),
+        ("bad\tname", secret),
+        ("caf\u{e9}", secret),
+        ("a:b", secret),
+        ("carriage", "a-secret\rvalue"),
+        ("newline", "a-secret\nvalue"),
+    ] {
+        let entries = [("trace-id", "valid"), (name, value)];
+        let sent = sender.send(topic.to_owned(), with_metadata(&entries)).await;
+        let short = Some(Duration::from_millis(200));
+        let requested = sender.request(topic.to_owned(), with_metadata(&entries), short).await;
+        for (call, result) in [("send", sent), ("request", requested.map(drop))] {
+            let err = MessagingError::from(result.expect_err("an entry NATS cannot carry"));
+            let MessagingError::Unsupported(detail) = err else {
+                panic!("expected unsupported from {call} with {name:?}, got {err:?}");
+            };
+            assert!(detail.contains(&format!("{name:?}")), "{call} with {name:?}: {detail:?}");
+            assert!(!detail.contains(secret), "{call} with {name:?}: {detail:?}");
+        }
+    }
+
+    sender.send(topic.to_owned(), Message::new(b"marker".to_vec())).await?;
+    let first = next(&mut subscriber).await?;
+    assert_eq!(first.payload.as_ref(), b"marker");
     Ok(())
 }
 
@@ -280,6 +397,83 @@ async fn blobstore_conditional() -> Result<()> {
     let conditional = format!("{scope}-conditional");
     assert_eq!(backends.object(&conditional, "doc").await, Some(b"third".to_vec()));
     client.delete_container(conditional).await
+}
+
+// A backend whose topics sit under a prefix of its own, with a raw client on
+// the same server.
+async fn prefixed(
+    topics: Option<Vec<String>>,
+) -> Result<(String, async_nats::Client, Arc<dyn Endpoint>)> {
+    let prefix = format!("{}.", unique("omnia.live"));
+    let mut options = ConnectOptions::load_env()?;
+    options.topic_prefix = Some(prefix.clone());
+    options.topics = topics;
+    let nats = async_nats::connect(&options.address).await?;
+    let backend = Client::connect_with(options).await?;
+    let endpoint = MessagingClient::endpoint(&backend).await?;
+    Ok((prefix, nats, endpoint))
+}
+
+fn as_metadata(entries: &[(&str, &str)]) -> Metadata {
+    entries.iter().map(|&(name, value)| (name.to_owned(), value.to_owned())).collect()
+}
+
+fn with_metadata(entries: &[(&str, &str)]) -> Message {
+    let mut message = Message::new(b"omnia-live".to_vec());
+    message.metadata = Some(as_metadata(entries));
+    message
+}
+
+// A subscriber the server already holds. A connection's own commands keep
+// their order, so a marker it publishes arrives only once the server has the
+// subscription, ahead of anything another connection sends after it.
+async fn subscribed(nats: &async_nats::Client, subject: String) -> Result<Subscriber> {
+    let mut subscriber = nats.subscribe(subject.clone()).await?;
+    nats.publish(subject, "ready".into()).await?;
+    let marker = next(&mut subscriber).await?;
+    assert_eq!(marker.payload.as_ref(), b"ready");
+    Ok(subscriber)
+}
+
+async fn next(subscriber: &mut Subscriber) -> Result<async_nats::Message> {
+    timeout(Duration::from_secs(2), subscriber.next())
+        .await
+        .context("timed out waiting for a message")?
+        .context("subscription closed")
+}
+
+// The host's side of the seam: each delivery is handled at once and passed to
+// the test, until the test stops it.
+struct Recorder {
+    sender: mpsc::UnboundedSender<Message>,
+    stopped: watch::Receiver<bool>,
+}
+
+impl Recorder {
+    fn new() -> (Self, mpsc::UnboundedReceiver<Message>, watch::Sender<bool>) {
+        let (sender, delivered) = mpsc::unbounded_channel();
+        let (stop, stopped) = watch::channel(false);
+        (Self { sender, stopped }, delivered, stop)
+    }
+}
+
+impl Handler for Recorder {
+    fn handle(&self, message: Message) -> BoxFuture<'static, Result<(), HandleError>> {
+        let _ = self.sender.send(message);
+        async { Ok(()) }.boxed()
+    }
+
+    fn max_in_flight(&self) -> NonZeroUsize {
+        NonZeroUsize::MIN
+    }
+
+    fn stopped(&self) -> BoxFuture<'static, ()> {
+        let mut stopped = self.stopped.clone();
+        async move {
+            let _ = stopped.wait_for(|&stop| stop).await;
+        }
+        .boxed()
+    }
 }
 
 // A collision-resistant suffix so parallel runs never share a live key.

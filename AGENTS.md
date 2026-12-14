@@ -14,9 +14,8 @@ request's own worker grant by the kernel, whichever model answers.
 `omnia-azure-blob` additionally implements `omnia_plugin::PackageStore` (the
 store the `RegistryClient` acquirer reads before any registry and writes
 what it fetches to); registry acquisition itself, and the local `FsStore`,
-live in `omnia-plugin`. The `omnia` runtime is consumed
-as published crates.io dependencies (currently 0.39.0), declared once under
-`[workspace.dependencies]` in the root `Cargo.toml`.
+live in `omnia-plugin`. The workspace targets Omnia 0.40.0, declared once
+under `[workspace.dependencies]` in the root `Cargo.toml`.
 
 ## Key commands
 
@@ -177,13 +176,12 @@ so the policy splits into three tiers:
   the crate's `[dependencies]` alone — never a dev-dependency. The suites'
   side of its module (`Spawnable`, the liveness probe and its `libc`) is
   `cfg(test)`, which the binary never is (`test = false`, `bench = false`).
-- The omnia crates are pinned by the single `[workspace.dependencies]`
-  declarations (`omnia = "0.39.0"` and friends); every `omnia-*` must stay
-  on the same line, so bump them all together, and `cargo update -p omnia-sdk`
-  re-locks them as one. They resolve from crates.io: `[patch.crates-io]`
-  holds only a commented-out path block for local work against a sibling
-  omnia checkout, and `cargo publish` ignores a patch in any case. Never
-  commit a git or path override to chase an unreleased change.
+- Bump the Omnia runtime crates together in `[workspace.dependencies]`
+  and run `cargo update -p omnia-sdk` to re-lock them as one. Never commit
+  a Git or path override to chase an unreleased change. The pinned Omnia
+  patches for #286 are a temporary exception. Remove them and the matching
+  `deny.toml` allowance together and verify against crates.io before release.
+  `cargo publish` ignores patches.
   `.cargo/config.toml` carries
   `registry.global-min-publish-age = "7 days"` commented out. Stable cargo
   enforces it once set, and re-locking onto a freshly published omnia line

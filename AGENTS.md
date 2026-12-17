@@ -215,6 +215,8 @@ During implementation, leave changes uncommitted. A maintainer's invocation of `
 
 This authorization does not include pushing directly to `main` or a release branch, force-pushing, merging or closing the pull request, enabling auto-merge, or deleting a branch. Outside `/merge`, never commit, push, open or close a pull request, or delete a branch, in this repository or a sibling checkout, unless the maintainer explicitly authorizes the named work for this session. Do not put these actions in a plan or to-do list. Approval to complete a plan is not Git authorization.
 
+Leave `RELEASES.md` to the release workflows. Describe user-visible changes, breaking changes and migration steps in the PR summary. Check the supported Omnia line in the generated notes on the release branch before publication.
+
 ## Issues
 
 An issue is written for the maintainer first and the implementer second. Read [`/define`](.agents/skills/define/SKILL.md) before creating, editing or rewriting one. The comment rules under Code style apply to code, not to issue text.
@@ -222,7 +224,7 @@ An issue is written for the maintainer first and the implementer second. Read [`
 - The glossary is omnia's [docs/glossary.md](https://github.com/augentic/omnia/blob/main/docs/glossary.md).
 - Until 1.0, a vulnerability is a public issue labelled `security`, fixed as an ordinary bug. A private advisory is only for a finding the maintainer chooses to embargo.
 - An issue labelled `breaking`, `cross-repo` or `security`, or one spanning more than one area, is planned locally with the maintainer, never resolved by a cloud agent alone.
-- Conflict files: `Cargo.lock` and `RELEASES.md`. A change that touches one says so in its issue's scope block.
+- Name `Cargo.lock` in the issue's scope block if the change touches it.
 
 Before you plan an issue with the maintainer, check that its claims still hold on `main`. Where one does not, correct the body so it stays a current statement, and comment on the issue saying what changed and why.
 

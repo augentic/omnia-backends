@@ -179,9 +179,11 @@ pub struct ConnectOptions {
     #[env(from = "GIT_UNBOUNDED", default = "false")]
     pub unbounded: bool,
 
-    /// Where the backend mirrors network remotes, outside every mount.
+    /// Where the backend mirrors network remotes, kept across clients.
     ///
-    /// A directory of the backend's own when unset, removed with it.
+    /// When unset, the mirrors lie in the backend's own directory and are
+    /// removed with it. Setting it moves the mirrors alone. A deployment
+    /// refuses to start when one of its mounts overlaps the mirrors.
     #[env(from = "GIT_MIRRORS")]
     pub mirrors: Option<String>,
 

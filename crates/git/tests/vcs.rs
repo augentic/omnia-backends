@@ -19,6 +19,7 @@ use std::{fs, thread};
 use omnia::{ExitStatus, Grants, GuestEntry, Mount};
 use omnia_git::Client;
 use omnia_test::host::{Backends, Deployment, Scratch, scratch};
+use omnia_wasi_otel::WasiOtel;
 use omnia_wasi_vcs::WasiVcs;
 use support::capture::Captured;
 use support::{Dial, Hermetic};
@@ -673,6 +674,103 @@ async fn vcs_label_race() {
     // the project stayed on its own branch
     assert_eq!(git.git(project, &["symbolic-ref", "--short", "HEAD"]), "main");
     assert_eq!(git.git(project, &["rev-parse", "HEAD"]), fourth);
+}
+
+#[tokio::test]
+async fn vcs_mirrors_mounted() {
+    let git = Hermetic::new();
+    let (_, url) = git.served("served.git");
+    let scratch = scratch();
+    let mirrors = git.mirrors();
+    let above = mirrors.parent().expect("the mirrors' parent").to_path_buf();
+
+    // a read-only mount at the mirrors the guest holds, and a writable one
+    // above them its grants omit
+    for (grants, path, writable) in [
+        (Grants::all(), mirrors.clone(), false),
+        (Grants::all().writable_mounts(["."]), above, true),
+    ] {
+        let mount = Mount {
+            name: "mirrors".to_owned(),
+            path,
+            writable,
+        };
+        let error = Deployment::new()
+            .entry(transport(grants))
+            .args([url.clone()])
+            .mount(scratch.mount(true))
+            .mount(mount)
+            .run_host::<WasiVcs, _>(Backends::defaults().await.vcs(git.client().await))
+            .await
+            .expect_err("a mount overlapping the mirrors is refused");
+        let detail = format!("{error:#}");
+        assert!(detail.contains("the mount `mirrors`"), "{detail}");
+        assert!(detail.contains(&format!("overlaps {}", mirrors.display())), "{detail}");
+    }
+    assert!(git.dials().is_empty(), "a refused deployment ran its guest");
+
+    // configured mirrors and the backend's own both boot beside the mounts
+    let own = support::connect(git.binary()).await.expect("a client with its own mirrors");
+    for client in [git.client().await, own] {
+        let deployment = Deployment::new()
+            .entry(transport(Grants::all()))
+            .mount(scratch.mount(true))
+            .mount(git.origins());
+        assemble(&deployment, client).await.expect("a disjoint layout boots");
+    }
+}
+
+// The backend's directory lies in the temporary directory and the
+// configured mirrors do not, so a mount there overlaps the scratch root alone.
+#[tokio::test]
+async fn vcs_scratch_mounted() {
+    let git = Hermetic::new();
+    let (_, url) = git.served("served.git");
+    let scratch = scratch();
+    let tmp = git.path("tmp");
+    fs::create_dir(&tmp).expect("the temporary directory");
+    let tmp = fs::canonicalize(tmp).expect("the temporary directory, resolved");
+
+    // nextest runs each test in a process of its own, so no other test
+    // sees the override
+    tempfile::env::override_temp_dir(&tmp).expect("the process's first override");
+    let client = git.client().await;
+
+    let mount = Mount {
+        name: "tmp".to_owned(),
+        path: tmp.clone(),
+        writable: false,
+    };
+    let error = Deployment::new()
+        .entry(transport(Grants::all()))
+        .args([url])
+        .mount(scratch.mount(true))
+        .mount(mount)
+        .run_host::<WasiVcs, _>(Backends::defaults().await.vcs(client))
+        .await
+        .expect_err("a mount over the scratch root is refused");
+    let detail = format!("{error:#}");
+    assert!(detail.contains("the mount `tmp`"), "{detail}");
+    assert!(detail.contains(&format!("overlaps {}/omnia-git-", tmp.display())), "{detail}");
+    assert!(git.dials().is_empty(), "a refused deployment ran its guest");
+}
+
+// The transport guest, which dials the ssh fake first, under `grants`.
+fn transport(grants: Grants) -> GuestEntry {
+    GuestEntry::new("guest", test_programs::VCS_TRANSPORT).command().grants(grants)
+}
+
+// Assembles `deployment` over `client` without running its guest.
+async fn assemble(deployment: &Deployment, client: Client) -> anyhow::Result<()> {
+    let backends = Backends::defaults().await.vcs(client);
+    let runtime = deployment
+        .boot(backends, |deployment| {
+            deployment.host::<WasiVcs>()?.host::<WasiOtel>()?;
+            Ok(())
+        })
+        .await?;
+    runtime.shutdown();
+    Ok(())
 }
 
 // A repository at `repo` with one uncommitted file, for a suite to salt and

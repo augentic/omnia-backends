@@ -36,6 +36,10 @@ use crate::command::{Frozen, Listing, Output, Pins, Run, without_user_info};
 use crate::mirror::{Mirror, Staging};
 
 impl VcsClient for Client {
+    fn private_directories(&self) -> Vec<PathBuf> {
+        vec![self.host.root().to_path_buf(), self.host.mirrors().to_path_buf()]
+    }
+
     fn resolve(&self, repo: Place, revision: String) -> FutureResult<String> {
         tracing::trace!("resolving {revision} in {}", repo.path().display());
         let client = self.call();

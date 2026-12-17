@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use omnia_sandbox::{Bounds, Sandbox};
-use omnia_wasi_vcs::{Error, Place};
+use omnia_wasi_vcs::Place;
 use tempfile::TempDir;
 use tokio::process::Command;
 
@@ -91,24 +91,6 @@ impl Host {
             .context("creating an operation's scratch")
     }
 
-    // The client's own directories refused where they and a mount the guest
-    // holds overlap, since the guest could rewrite what git reads there.
-    pub fn check(&self, at: &Place) -> Result<()> {
-        for dir in [&self.root, &self.mirrors] {
-            let beneath = at.mounts().beneath(dir, |_| true)?.is_some();
-            let above = at.mounts().entries().iter().any(|mount| {
-                std::fs::canonicalize(&mount.host_path).is_ok_and(|path| path.starts_with(dir))
-            });
-            if beneath || above {
-                let shown = dir.display();
-                let message =
-                    format!("the backend's directory {shown} and the guest's mounts overlap");
-                return Err(Error::Other(message).into());
-            }
-        }
-        Ok(())
-    }
-
     // `binary` at `at`, working in the place's open directory, beside the
     // operation's `scratch`: its environment the operator's variables
     // `ALLOWED` names, with `TMPDIR` the scratch, and where the host
@@ -130,7 +112,7 @@ impl Host {
             let mut read: Vec<BorrowedFd<'_>> = reach.iter().map(File::as_fd).collect();
             let mut write = vec![scratch_dir.as_fd()];
             for mount in at.mounts().entries() {
-                let roots = if mount.writable { &mut write } else { &mut read };
+                let roots = if mount.writable() { &mut write } else { &mut read };
                 roots.push(mount.dir.as_fd());
             }
             let bounds = Bounds {

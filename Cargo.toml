@@ -101,22 +101,22 @@ omnia-wasi-vault = "0.40.0"
 omnia-wasi-vcs = "0.40.0"
 
 [patch.crates-io]
-# Remove these Git patches once Omnia 0.40.0 is published (#286).
-omnia = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-plugin = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-sdk = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-test = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-blobstore = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-docstore = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-http = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-identity = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-keyvalue = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-messaging = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-model = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-otel = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-sql = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-vault = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-vcs = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
+# Remove these Git patches once Omnia 0.40.0 is published (#286, #303).
+omnia = { git = "https://github.com/augentic/omnia.git" }
+omnia-plugin = { git = "https://github.com/augentic/omnia.git" }
+omnia-sdk = { git = "https://github.com/augentic/omnia.git" }
+omnia-test = { git = "https://github.com/augentic/omnia.git" }
+omnia-wasi-blobstore = { git = "https://github.com/augentic/omnia.git" }
+omnia-wasi-docstore = { git = "https://github.com/augentic/omnia.git" }
+omnia-wasi-http = { git = "https://github.com/augentic/omnia.git" }
+omnia-wasi-identity = { git = "https://github.com/augentic/omnia.git" }
+omnia-wasi-keyvalue = { git = "https://github.com/augentic/omnia.git" }
+omnia-wasi-messaging = { git = "https://github.com/augentic/omnia.git" }
+omnia-wasi-model = { git = "https://github.com/augentic/omnia.git" }
+omnia-wasi-otel = { git = "https://github.com/augentic/omnia.git" }
+omnia-wasi-sql = { git = "https://github.com/augentic/omnia.git" }
+omnia-wasi-vault = { git = "https://github.com/augentic/omnia.git" }
+omnia-wasi-vcs = { git = "https://github.com/augentic/omnia.git" }
 
 # omnia = { path = "../omnia/crates/omnia" }
 # omnia-core = { path = "../omnia/crates/core" }

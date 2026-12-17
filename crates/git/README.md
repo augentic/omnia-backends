@@ -56,7 +56,8 @@ A lent repository is the guest's to write, so its configuration is not the opera
   - A push fills a staging that borrows the mirror's objects, from an upload-pack at the place inside the boundary over a pipe, then pushes the staging.
   - One operation holds a mirror at a time.
 
-  So no process outside the boundary reads the guest's tree, and none inside it reaches the network. The backend's directory and the mirrors are refused where a mount the guest holds overlaps either.
+  So no process outside the boundary reads the guest's tree, and none inside it reaches the network.
+- **The backend's directory and the mirrors are declared private.** At assembly, before any guest runs, Omnia refuses to start a deployment when a mount shares, contains, or lies beneath either. That holds for a read-only mount and for one no guest's grants reach. The error names the mount and the directory. [Configuration](#configuration) says how to move each.
 - Hooks, the file-system monitor, the alternate-refs command, commit and push signing, signature verification, submodule recursion, bundle URIs, and automatic garbage collection and maintenance are off on every command that can start a program (`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `core.alternateRefsCommand=`, `commit.gpgsign=false`, `push.gpgsign=false`, `merge.verifySignatures=false`, `submodule.recurse=false`, `fetch.recurseSubmodules=no`, `fetch.bundleURI=`, `transfer.bundleURI=false`, `gc.auto=0`, `maintenance.auto=false`), whichever scope set them. That includes `resolve` and `head`, since a revision naming an index path (`:<path>`) reads the index, which starts the file-system monitor. A bundle URI names a file or a URL that git copies into the repository, for a `fetch` from the repository's configuration and for a `clone` from the far side's.
 - The work tree is the place itself (`--work-tree=.`) on every command but `clone` and `init`, which lay it, so a `core.worktree` the repository set points git at no other directory on the host.
 - Git's search for the repository stops at the place: every process entered in one runs under `GIT_CEILING_DIRECTORIES` naming the place's parent, so a place holding no `.git` of its own — a mount cut from inside a checkout, a location laid for a clone that never landed — is `not-a-repository` rather than a subdirectory of whichever ancestor holds one, while a repository rooted in the place and a working copy whose `.git` file is in it resolve as before.
@@ -81,6 +82,7 @@ What stays with the operator:
 - The `.git` file of a working copy this client did not lay names the repository it belongs to, which git follows where it points beneath the guest's mounts. A deployment that lends a working copy it does not trust controls what it lays as `.git`, under it, and as `.gitattributes`.
 - The ceiling is the place's host path as it resolved, so a place whose parent is renamed between its resolution and git's start is searched as git searches by default.
 - The host's configuration is readable inside the boundary, so a token kept in it is readable there too.
+- The private directories are checked once, at assembly, along each mount's own ancestry. A bind mount that presents a directory beneath them as an unrelated one is not refused, and nothing the host moves after assembly is checked again. Omnia's [security model](https://github.com/augentic/omnia/blob/main/docs/security-model.md) states these limits.
 
 ## Configuration
 
@@ -88,11 +90,16 @@ What stays with the operator:
 | -------- | ------- | ------- |
 | `GIT_BINARY` | `git` | The git to run, a name on `PATH` or a path |
 | `GIT_UNBOUNDED` | `false` | Run git without the kernel boundary, which a host that cannot enforce one requires |
-| `GIT_MIRRORS` | a directory of the backend's own | Where network remotes are mirrored, outside every mount; kept across clients when set |
+| `GIT_MIRRORS` | `mirrors` in the backend's directory | Where network remotes are mirrored; kept across clients when set |
 | `GIT_TIMEOUT_SECS` | `600` | How long one call may take, every git process it runs and its wait for a mirror included; past it the call fails `unavailable` |
 | `GIT_MAX_OUTPUT_BYTES` | `268435456`, 256 mebibytes | How much one git process may write to each of its output streams; past it the call fails `invalid` |
 
 Connecting refuses `GIT_TIMEOUT_SECS` or `GIT_MAX_OUTPUT_BYTES` at zero.
+
+Connecting creates the backend's directory, `omnia-git-*`, in the runtime's temporary directory. It holds each operation's scratch, and the mirrors unless `GIT_MIRRORS` names another directory. No mount may overlap either:
+
+- Set `TMPDIR` for the runtime to move the backend's directory.
+- Set `GIT_MIRRORS` to move the mirrors alone.
 
 Connecting runs `git --version` once and refuses a git older than 2.26, the first with `config --show-scope`, or one that does not run, so a deployment fails at startup rather than at its first operation.
 

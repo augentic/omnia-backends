@@ -171,7 +171,6 @@ impl Client {
                 command
             }
             Run::Place { at, scratch, mirror } => {
-                self.host.check(at)?;
                 let mut command = self.host.command(&self.binary, at, scratch, mirror)?;
                 match self.gitdir(at) {
                     Some(gitdir) => {

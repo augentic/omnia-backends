@@ -1,6 +1,6 @@
 ## 0.34.0
 
-Unreleased
+Released 2026-12-21
 
 Pairs with omnia 0.40.x
 ([#300](https://github.com/augentic/omnia-backends/issues/300)).

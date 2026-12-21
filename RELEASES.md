@@ -2,28 +2,49 @@
 
 Unreleased
 
-<!-- Release notes generated using configuration in .github/release.yaml at 0d3a242b15a599aef2eef787ee7c67818f4e9d4d -->
+Pairs with omnia 0.40.x
+([#300](https://github.com/augentic/omnia-backends/issues/300)).
 
-## What's Changed
-### Other Changes
-* Bump to 0.34.0 by @augentic-releases[bot] in https://github.com/augentic/omnia-backends/pull/284
-* Bookmark check tests by @andrewweston in https://github.com/augentic/omnia-backends/pull/285
-* Use toolkit runbooks for agent skills by @andrewweston in https://github.com/augentic/omnia-backends/pull/288
-* Report worker shell runs by @andrewweston in https://github.com/augentic/omnia-backends/pull/289
-* Remove worker shell run report by @andrewweston in https://github.com/augentic/omnia-backends/pull/291
-* Remove editor config and allow /merge to submit PRs by @andrewweston in https://github.com/augentic/omnia-backends/pull/292
-* Rename /draft and /implement, and add quality skill wrappers by @andrewweston in https://github.com/augentic/omnia-backends/pull/297
-* Report unanswered NATS requests as unavailable by @andrewweston in https://github.com/augentic/omnia-backends/pull/298
-* Refuse NATS metadata that cannot travel as a header by @andrewweston in https://github.com/augentic/omnia-backends/pull/299
-* Require limits on every Postgres query with Omnia 0.40.0 by @andrewweston in https://github.com/augentic/omnia-backends/pull/302
-* Add the simplify skill wrapper by @andrewweston in https://github.com/augentic/omnia-backends/pull/310
-* Add the review skill wrapper by @andrewweston in https://github.com/augentic/omnia-backends/pull/311
-* Leave release notes to the release workflows by @andrewweston in https://github.com/augentic/omnia-backends/pull/312
-* Refuse deployments that mount Git's private directories by @andrewweston in https://github.com/augentic/omnia-backends/pull/313
-* Move onto published Omnia 0.40.0 and upgrade dependencies by @andrewweston in https://github.com/augentic/omnia-backends/pull/317
+### Breaking
 
+- Every upstream `omnia-*` dependency moves to the published Omnia 0.40.0
+  crates on crates.io. Wasmtime moves to 52 with it. See
+  [Omnia's 0.40.0 release notes](https://github.com/augentic/omnia/releases/tag/v0.40.0)
+  for the runtime's own breaking changes, among them a named mount grant
+  that is read-only unless it asks for `writable = true`.
+- `omnia-postgres` implements Omnia 0.40.0's bounded SQL query contract.
+  Direct Rust callers pass limits to `Connection::query` and read `columns`
+  and `rows` from the `ResultSet` it returns. Guest queries and results are
+  unchanged
+  ([#286](https://github.com/augentic/omnia-backends/issues/286)).
+- `omnia-git` declares its own directory and its mirrors private, so a
+  deployment refuses to start, before any guest runs, when a mount shares,
+  contains or lies beneath either
+  ([#303](https://github.com/augentic/omnia-backends/issues/303)):
+  - this holds for a read-only mount and for a mount no guest's grants
+    reach, where only an operation for a guest holding such a mount failed;
+  - the startup error names the mount and the directory;
+  - move the mount, set the runtime's `TMPDIR` to move the backend's
+    `omnia-git-*` directory, or set `GIT_MIRRORS` to move the mirrors alone.
+- `omnia-nats` fails a send or request whose metadata value holds a carriage
+  return or line feed with `unsupported`, where it sent each as a space
+  ([#268](https://github.com/augentic/omnia-backends/issues/268)).
 
-**Full Changelog**: https://github.com/augentic/omnia-backends/compare/v0.33.0...v0.34.0
+### Fixed
+
+- `omnia-nats` fails a send or request with `unsupported` when a metadata
+  name is empty, contains `:` or uses characters outside visible ASCII. It
+  sent an empty name and panicked on the others
+  ([#268](https://github.com/augentic/omnia-backends/issues/268)).
+- `omnia-nats` fails a request nothing answers, or one no subscriber hears,
+  with `unavailable`, where it failed with `other`. An HTTP guest that passes
+  the error up now answers 502 rather than 500
+  ([#247](https://github.com/augentic/omnia-backends/issues/247)).
+- `omnia-nats` waits up to 10 seconds for a reply when the guest sets no
+  timeout, where the wait had no limit
+  ([#247](https://github.com/augentic/omnia-backends/issues/247)).
+- `omnia-postgres` fails `connect` when the process's TLS crypto provider
+  supports no default protocol version, where it panicked.
 
 ---
 

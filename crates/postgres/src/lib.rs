@@ -5,6 +5,7 @@ mod types;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -89,7 +90,10 @@ impl Connect for Client {
                 recycling_method: RecyclingMethod::Verified,
             };
             let (manager, tls) = if use_tls {
-                let tls = rustls.get_or_insert_with(tls_connector).clone();
+                let tls = match &rustls {
+                    Some(tls) => tls.clone(),
+                    None => rustls.insert(tls_connector()?).clone(),
+                };
                 (Manager::from_config(pg_config, tls.clone(), manager_config), Tls::Rustls(tls))
             } else {
                 (Manager::from_config(pg_config, NoTls, manager_config), Tls::None)
@@ -153,14 +157,20 @@ fn reap_idle(pool: &Pool) {
 
 // Another backend may have installed the process crypto provider first,
 // and any installed default serves this connector.
-fn tls_connector() -> MakeRustlsConnect {
+fn tls_connector() -> Result<MakeRustlsConnect> {
     if CryptoProvider::get_default().is_none() {
         let _ = aws_lc_rs::default_provider().install_default();
     }
+    let provider = CryptoProvider::get_default()
+        .map_or_else(|| Arc::new(aws_lc_rs::default_provider()), Arc::clone);
     let mut roots = RootCertStore::empty();
     roots.extend(TLS_SERVER_ROOTS.iter().cloned());
-    let config = ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
-    MakeRustlsConnect::new(config)
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .context("the crypto provider supports no default TLS version")?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(MakeRustlsConnect::new(config))
 }
 
 /// A named connection pool entry.

@@ -129,7 +129,7 @@ omnia::runtime!({
 
 At startup the generated code calls each backend's `connect()` (reading its environment variables), links every WASI interface into the shared linker, and starts the trigger servers. See the [Production Backends guide](https://github.com/augentic/omnia/blob/main/docs/guides/production-backends.md) for the full walk-through.
 
-The workspace targets Omnia 0.40.0. Its dependencies are declared together under `[workspace.dependencies]` in [Cargo.toml](../Cargo.toml). A temporary Git patch on Omnia's default branch lets us use the new SQL contract and backend private directories before publication. Each release uses one published Omnia line from crates.io; see [RELEASES.md](../RELEASES.md).
+The workspace targets Omnia 0.40.0. Its dependencies are declared together under `[workspace.dependencies]` in [Cargo.toml](../Cargo.toml). Each release uses one published Omnia line from crates.io; see [RELEASES.md](../RELEASES.md).
 
 ## Configuration
 

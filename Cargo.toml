@@ -50,37 +50,37 @@ azure_storage_blob = "1.1.0"
 base64ct = { version = "1.8.3", features = ["std"] }
 bytes = "1.12.2"
 cap-std = "4.0.3"
-chrono = "0.4.45"
+chrono = "0.4.46"
 futures = "0.3.34"
 getrandom = "0.4.4"
 hmac = "0.13.0"
 http = "1.6.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", default-features = false }
-hyper-util = { version = "0.1.21", default-features = false }
-jsonschema = { version = "0.65.0", default-features = false }
+hyper-util = { version = "0.1.22", default-features = false }
+jsonschema = { version = "0.67.0", default-features = false }
 libc = "0.2"
 omnia-azure-blob = { path = "crates/azure-blob", version = "0.34.0" }
 omnia-azure-table = { path = "crates/azure-table", version = "0.34.0" }
 omnia-cursor = { path = "crates/cursor", version = "0.34.0" }
 omnia-sandbox = { version = "0.34.0", path = "crates/sandbox" }
-process-wrap = { version = "11.0.0", default-features = false }
+process-wrap = { version = "11.1.0", default-features = false }
 prost = "0.14.6"
 prost-types = "0.14.6"
 reqwest = { version = "0.13.5", default-features = false }
-rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
 schemars = "1.2.3"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde_repr = "0.1.21"
 sha2 = "0.11.3"
 tempfile = "3.27.0"
 test-programs = { path = "crates/test-programs" }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", default-features = false }
+tokio = { version = "1.55.0", default-features = false }
 tokio-util = "0.7.20"
-tracing = "0.1.44"
-tracing-subscriber = "0.3.23"
+tracing = "0.1.45"
+tracing-subscriber = "0.3.24"
 url = "2.5.9"
 urlencoding = "2.1.3"
 
@@ -101,23 +101,6 @@ omnia-wasi-vault = "0.40.0"
 omnia-wasi-vcs = "0.40.0"
 
 [patch.crates-io]
-# Remove these Git patches once Omnia 0.40.0 is published (#286, #303).
-omnia = { git = "https://github.com/augentic/omnia.git" }
-omnia-plugin = { git = "https://github.com/augentic/omnia.git" }
-omnia-sdk = { git = "https://github.com/augentic/omnia.git" }
-omnia-test = { git = "https://github.com/augentic/omnia.git" }
-omnia-wasi-blobstore = { git = "https://github.com/augentic/omnia.git" }
-omnia-wasi-docstore = { git = "https://github.com/augentic/omnia.git" }
-omnia-wasi-http = { git = "https://github.com/augentic/omnia.git" }
-omnia-wasi-identity = { git = "https://github.com/augentic/omnia.git" }
-omnia-wasi-keyvalue = { git = "https://github.com/augentic/omnia.git" }
-omnia-wasi-messaging = { git = "https://github.com/augentic/omnia.git" }
-omnia-wasi-model = { git = "https://github.com/augentic/omnia.git" }
-omnia-wasi-otel = { git = "https://github.com/augentic/omnia.git" }
-omnia-wasi-sql = { git = "https://github.com/augentic/omnia.git" }
-omnia-wasi-vault = { git = "https://github.com/augentic/omnia.git" }
-omnia-wasi-vcs = { git = "https://github.com/augentic/omnia.git" }
-
 # omnia = { path = "../omnia/crates/omnia" }
 # omnia-core = { path = "../omnia/crates/core" }
 # omnia-plugin = { path = "../omnia/crates/plugin" }

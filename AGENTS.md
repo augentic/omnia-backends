@@ -178,12 +178,8 @@ so the policy splits into three tiers:
   `cfg(test)`, which the binary never is (`test = false`, `bench = false`).
 - Bump the Omnia runtime crates together in `[workspace.dependencies]`
   and run `cargo update -p omnia-sdk` to re-lock them as one. Never commit
-  a Git or path override to chase an unreleased change. The Omnia patches
-  for #286 and #303 are a temporary exception. They follow Omnia's Git
-  default branch, and `Cargo.lock` records the commit they resolve to.
-  Remove them and the matching `deny.toml` allowance together and verify
-  against crates.io before release.
-  `cargo publish` ignores patches.
+  a Git or path override to chase an unreleased change; `cargo publish`
+  ignores patches.
   `.cargo/config.toml` carries
   `registry.global-min-publish-age = "7 days"` commented out. Stable cargo
   enforces it once set, and re-locking onto a freshly published omnia line

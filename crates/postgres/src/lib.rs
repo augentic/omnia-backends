@@ -4,6 +4,7 @@ mod sql;
 mod types;
 
 use std::collections::HashMap;
+use std::env::{self, VarError};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -123,7 +124,7 @@ impl Connect for Client {
                 entry.name
             );
             reap_idle(&pool);
-            databases.insert(entry.name.clone(), Database { pool, tls });
+            databases.insert(entry.name.to_ascii_uppercase(), Database { pool, tls });
         }
 
         Ok(Self(databases))
@@ -176,7 +177,7 @@ fn tls_connector() -> Result<MakeRustlsConnect> {
 /// A named connection pool entry.
 #[derive(Clone)]
 pub struct PoolEntry {
-    /// Pool name (e.g. `"EVENTSTORE"`). Used as lookup key and env var suffix.
+    /// Pool name, matched case-insensitively for ASCII letters.
     pub name: String,
     /// `PostgreSQL` connection URI.
     pub uri: String,
@@ -206,18 +207,14 @@ pub struct ConnectOptions {
 impl omnia::FromEnv for ConnectOptions {
     fn load_env() -> Result<Self> {
         // default pool (required)
-        let default_uri = std::env::var("POSTGRES_URL").context("POSTGRES_URL must be set");
-        let default_size =
-            std::env::var("POSTGRES_POOL_SIZE").unwrap_or_default().parse().unwrap_or(10);
-
         let default = PoolEntry {
             name: "default".to_ascii_uppercase(),
-            uri: default_uri?,
-            pool_size: default_size,
+            uri: env::var("POSTGRES_URL").context("POSTGRES_URL must be set")?,
+            pool_size: pool_size("POSTGRES_POOL_SIZE", 10)?,
         };
 
         // optional extra pools: POSTGRES_POOLS=eventstore
-        let extras = std::env::var("POSTGRES_POOLS")
+        let extras = env::var("POSTGRES_POOLS")
             .unwrap_or_default()
             .split(',')
             .map(str::trim)
@@ -227,12 +224,9 @@ impl omnia::FromEnv for ConnectOptions {
                 let uri_key = format!("POSTGRES_URL__{name}");
                 let size_key = format!("POSTGRES_POOL_SIZE__{name}");
 
-                let uri = std::env::var(&uri_key)
+                let uri = env::var(&uri_key)
                     .with_context(|| format!("missing {uri_key} for pool {name}"))?;
-                let pool_size = std::env::var(&size_key)
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(default.pool_size);
+                let pool_size = pool_size(&size_key, default.pool_size)?;
 
                 Ok(PoolEntry { name, uri, pool_size })
             })
@@ -242,5 +236,13 @@ impl omnia::FromEnv for ConnectOptions {
             default_pool: default,
             additional_pools: extras,
         })
+    }
+}
+
+fn pool_size(key: &str, default: usize) -> Result<usize> {
+    match env::var(key) {
+        Ok(value) => value.parse().with_context(|| format!("{key} must be an unsigned integer")),
+        Err(VarError::NotPresent) => Ok(default),
+        Err(err) => Err(err).with_context(|| format!("reading {key}")),
     }
 }

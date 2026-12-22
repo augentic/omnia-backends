@@ -14,10 +14,10 @@ MSRV: Rust 1.100
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `POSTGRES_URL` | yes | | Default pool connection URI |
-| `POSTGRES_POOL_SIZE` | no | `10` | Default pool size |
+| `POSTGRES_POOL_SIZE` | no | `10` | Default pool size. The backend refuses to connect if the value is not an unsigned integer. |
 | `POSTGRES_POOLS` | no | | Comma-separated extra pool names (matched case-insensitively; normalized to ASCII uppercase for environment variable suffixes) |
 | `POSTGRES_URL__<NAME>` | per pool | | URI for named pool |
-| `POSTGRES_POOL_SIZE__<NAME>` | no | inherited | Pool size for named pool |
+| `POSTGRES_POOL_SIZE__<NAME>` | no | inherited | Named pool size. The backend refuses to connect if the value is not an unsigned integer. |
 
 Pool size is a ceiling. Connections open on demand and close after a minute
 idle, so a quiet runtime holds few of the server's `max_connections`. Each
@@ -120,6 +120,7 @@ let client = Client::connect_with(options).await?;
 - `batch_abandoned` drops a batch mid-transaction and checks that nothing it
   wrote committed and that its session returned to the pool clean.
 - `error_kinds` checks the kinds a guest can cause itself.
+- `lowercase_pool` opens a pool declared in code with a lowercase name.
 - `terminated_backend` kills a pooled session on the server and checks that
   the next checkout replaces it.
 - `secret_params` binds a value to a query, a statement and a `batch`, and

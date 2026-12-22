@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use omnia::{Connect as _, ExitStatus, FromEnv as _};
-use omnia_postgres::{Client, ConnectOptions};
+use omnia_postgres::{Client, ConnectOptions, PoolEntry};
 use omnia_test::host::{Backends, Deployment};
 use omnia_wasi_sql::{
     Connection, Error, FutureResult, Limits, Row, SqlClient, Statement, Value, WasiSql,
@@ -515,6 +515,22 @@ async fn error_kinds() -> Result<()> {
         );
         assert!(names_parameter, "{sql}: {err}");
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Postgres (POSTGRES_URL); run with --run-ignored"]
+async fn lowercase_pool() -> Result<()> {
+    let client = Client::connect_with(ConnectOptions {
+        default_pool: PoolEntry {
+            name: "default".to_owned(),
+            uri: std::env::var("POSTGRES_URL")?,
+            pool_size: 1,
+        },
+        additional_pools: vec![],
+    })
+    .await?;
+    client.open("default".to_owned()).await?;
     Ok(())
 }
 

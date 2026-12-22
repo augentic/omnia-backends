@@ -1,6 +1,7 @@
 //! Postgres pool configuration from the environment, without a server.
 
 use std::env;
+use std::sync::Mutex;
 
 use anyhow::Result;
 use omnia::FromEnv as _;
@@ -14,7 +15,10 @@ fn pool_size() {
 
 #[expect(unsafe_code, reason = "the backend reads its environment from the process")]
 fn load(vars: &[(&str, &str)]) -> Result<ConnectOptions> {
-    // SAFETY: nextest runs each test in its own process and these tests start no threads.
+    static ENV: Mutex<()> = Mutex::new(());
+    let _guard = ENV.lock().expect("environment lock");
+
+    // SAFETY: every test in this binary holds the same lock through setup and load_env.
     unsafe {
         env::set_var("POSTGRES_URL", "postgres://localhost/default");
         env::set_var("POSTGRES_POOLS", "extra");

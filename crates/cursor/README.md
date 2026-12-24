@@ -68,10 +68,10 @@ A full guest + runtime demo lives in [`examples/cursor`](../../examples/cursor).
 | `CURSOR_MAX_AGENTS` | `8` | Agents live at once, each on its own worker; further completions queue |
 | `CURSOR_MAX_TOOL_CALLS` | `128` | Guest tool calls one completion may make before it ends as `exhausted` |
 | `CURSOR_SHELL_ROOTS` | — | Directories (`:`-separated) a lend may sit beneath to run with the `shell` tool and carry a worker grant; a lend elsewhere reads alone |
-| `CURSOR_WORKSPACE_DENIED_DIRS` | empty | Extra directories workers cannot read or write on macOS, `:`-separated and relative to each workspace |
+| `CURSOR_WORKSPACE_DENIED_DIRS` | empty | `:`-separated names of directories at the workspace root that workers cannot read or write on macOS |
 | `CURSOR_LOG_CONTENT` | `false` | Log what a model reads, writes and runs, as [Observability](#observability) lists |
 
-On macOS, `CURSOR_WORKSPACE_DENIED_DIRS=.private:build/state` protects both directories and their contents in every workspace. Empty entries are skipped. On macOS the client refuses absolute paths and `.` or `..` components at connect. Configure `GenAI` separately if you use both backends.
+`CURSOR_WORKSPACE_DENIED_DIRS=.private:.state` protects both directories and their contents in every workspace on macOS. Empty entries are skipped. On macOS the client rejects `.` and `..` at connect, along with any entry containing `/`. Configure `GenAI` separately if you use both backends.
 
 The Cursor backend the relay forwards to is `ConnectOptions::backend_url`, `https://api2.cursor.sh` under `connect`, and set in code alone: a host's `CURSOR_BACKEND_URL` is Cursor's own variable, which the client neither reads nor lets reach a worker.
 

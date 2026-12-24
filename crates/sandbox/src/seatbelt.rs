@@ -104,17 +104,13 @@ impl Seatbelt {
     pub async fn probe(extra_dirs: &[PathBuf]) -> Result<Self> {
         let mut workspace_denied_dirs = vec![PathBuf::from(".git")];
         for dir in extra_dirs {
-            let path = dir.as_os_str().as_bytes();
+            let name = dir.as_os_str();
             ensure!(
-                !path.is_empty()
-                    && dir.is_relative()
-                    && !path.contains(&0)
-                    && !path.split(|&b| b == b'/').any(|part| matches!(part, b"." | b"..")),
-                "workspace_denied_dirs entry `{}` must name a directory beneath the workspace \
-                 without `.` or `..`",
+                dir.file_name() == Some(name) && !name.as_bytes().contains(&0),
+                "workspace_denied_dirs entry `{}` must be a single directory name",
                 dir.display()
             );
-            workspace_denied_dirs.push(dir.components().collect());
+            workspace_denied_dirs.push(dir.clone());
         }
 
         ensure!(Path::new(SANDBOX_EXEC).exists(), "`{SANDBOX_EXEC}` is not available");

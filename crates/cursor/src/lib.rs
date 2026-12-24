@@ -130,7 +130,7 @@ pub struct ConnectOptions {
     pub shell_roots: Vec<PathBuf>,
     /// Extra directories a worker may neither read nor write on macOS.
     ///
-    /// Paths are relative to each workspace, without `.` or `..` components.
+    /// Each entry is a single directory name at the workspace root, not `.` or `..`.
     /// The list defaults to empty. Seatbelt always denies `.git`.
     #[env(from = "CURSOR_WORKSPACE_DENIED_DIRS", default = "", with = omnia::env::paths)]
     pub workspace_denied_dirs: Vec<PathBuf>,

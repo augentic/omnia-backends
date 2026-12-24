@@ -23,7 +23,7 @@ MSRV: Rust 1.100
 
 ## Seatbelt (macOS)
 
-Session processes cannot read or write `.git` or the directories in `Options::workspace_denied_dirs`, including their contents. The list defaults to empty. Each path is relative to the session's working directory and need not exist yet. `Sandbox::connect` rejects empty or absolute paths and `.` or `..` components. The rule covers the named paths, not other paths to the same data.
+Session processes cannot read or write `.git` or the directories in `Options::workspace_denied_dirs`, including their contents. The list defaults to empty. Each entry names one directory directly under the session's working directory. It need not exist yet. `Sandbox::connect` rejects empty names, `.` and `..`, and entries containing `/` or a null byte. The rule covers the named paths, not other paths to the same data.
 
 The program runs under `/usr/bin/sandbox-exec` with a profile rendered per spawn from Codex's base policy: `(deny default)`, the system roots readable, the scratch writable, the working directory writable or, for a read-only lend, readable — named by the path `F_GETPATH` reads for its descriptor as each command is built, so a directory moved after it was lent is still the one granted — each `read` root of the grant and the program readable, the ancestors of every granted path readable by metadata so a path resolves, those above the workspace listable too — a Bun program, `cursor-sdk-bridge` among them, reads every directory on the way to its working directory before it reads its environment, and runs with none where one is closed — every path passed as a `-D` parameter rather than spliced into the profile.
 
@@ -48,7 +48,7 @@ use omnia_sandbox::{Grant, Lend, Options, Sandbox};
 
 let sandbox = Sandbox::connect(Options {
     shell_roots: vec!["/srv/checkouts".into()],
-    workspace_denied_dirs: vec![".private".into(), "build/state".into()],
+    workspace_denied_dirs: vec![".private".into(), ".state".into()],
     inherit: &["CURSOR_SDK_BRIDGE_LOG"],
     refused: &["CURSOR_API_KEY"],
 })

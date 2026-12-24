@@ -678,7 +678,7 @@ mod seatbelt {
     async fn engine_dirs() {
         let (_workspace, tree) = tree();
         let sandbox = support::connect(Options {
-            workspace_denied_dirs: vec![".emery".into(), "src/private\"dir".into()],
+            workspace_denied_dirs: vec![".emery".into(), "private\"dir".into()],
             ..Options::default()
         })
         .await;
@@ -689,7 +689,7 @@ mod seatbelt {
         assert_eq!(text(&output.stdout), "fn main() {}\nmade");
 
         for attempt in [
-            "mkdir 'src/private\"dir'",
+            "mkdir 'private\"dir'",
             "cat .git/HEAD",
             "ls .git",
             "ls .emery",
@@ -737,7 +737,21 @@ mod seatbelt {
 
     #[tokio::test]
     async fn invalid_workspace_dirs() {
-        for dir in ["", "/", "/outside", ".", "./store", "a/./b", "../outside", "a/../b", "a\0b"] {
+        for dir in [
+            "",
+            "/",
+            "/outside",
+            ".",
+            "..",
+            "./store",
+            "a/./b",
+            "../outside",
+            "a/../b",
+            "a\0b",
+            "build/state",
+            "store/",
+            "store/.",
+        ] {
             let error = Sandbox::connect(Options {
                 workspace_denied_dirs: vec![dir.into()],
                 ..Options::default()

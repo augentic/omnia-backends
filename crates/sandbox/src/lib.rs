@@ -396,9 +396,9 @@ pub struct Options {
     pub shell_roots: Vec<PathBuf>,
     /// Extra directories a session's processes may neither read nor write on macOS.
     ///
-    /// Each path is relative to the session's working directory. It must
-    /// be nonempty and contain no `.` or `..` components. The list defaults
-    /// to empty. Seatbelt always denies `.git`. Linux ignores the list.
+    /// Each entry is a single directory name in the session's working
+    /// directory, not `.` or `..`. The list defaults to empty. Seatbelt
+    /// always denies `.git`. Linux ignores the list.
     pub workspace_denied_dirs: Vec<PathBuf>,
     /// Host environment variables a sandboxed process inherits, by name.
     pub inherit: &'static [&'static str],

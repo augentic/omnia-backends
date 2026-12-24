@@ -84,39 +84,41 @@ tracing-subscriber = "0.3.24"
 url = "2.5.9"
 urlencoding = "2.1.3"
 
-omnia = "0.40.0"
-omnia-plugin = "0.40.0"
-omnia-sdk = { version = "0.40.0", default-features = false }
-omnia-test = { version = "0.40.0", default-features = false }
-omnia-wasi-blobstore = "0.40.0"
-omnia-wasi-docstore = "0.40.0"
-omnia-wasi-http = "0.40.0"
-omnia-wasi-identity = { version = "0.40.0", default-features = false }
-omnia-wasi-keyvalue = "0.40.0"
-omnia-wasi-messaging = "0.40.0"
-omnia-wasi-model = "0.40.0"
-omnia-wasi-otel = "0.40.0"
-omnia-wasi-sql = { version = "0.40.0", default-features = false }
-omnia-wasi-vault = "0.40.0"
-omnia-wasi-vcs = "0.40.0"
+omnia = "0.41.0"
+omnia-plugin = "0.41.0"
+omnia-sdk = { version = "0.41.0", default-features = false }
+omnia-test = { version = "0.41.0", default-features = false }
+omnia-wasi-blobstore = "0.41.0"
+omnia-wasi-docstore = "0.41.0"
+omnia-wasi-http = "0.41.0"
+omnia-wasi-identity = { version = "0.41.0", default-features = false }
+omnia-wasi-keyvalue = "0.41.0"
+omnia-wasi-messaging = "0.41.0"
+omnia-wasi-model = "0.41.0"
+omnia-wasi-otel = "0.41.0"
+omnia-wasi-sql = { version = "0.41.0", default-features = false }
+omnia-wasi-vault = "0.41.0"
+omnia-wasi-vcs = "0.41.0"
 
+# Omnia 0.41.0 is unreleased: every Omnia crate is pinned to the merge of
+# augentic/omnia#741 until it is published.
 [patch.crates-io]
-# omnia = { path = "../omnia/crates/omnia" }
-# omnia-core = { path = "../omnia/crates/core" }
-# omnia-plugin = { path = "../omnia/crates/plugin" }
-# omnia-sdk = { path = "../omnia/crates/sdk" }
-# omnia-test = { path = "../omnia/crates/test" }
-# omnia-wasi-blobstore = { path = "../omnia/crates/wasi-blobstore" }
-# omnia-wasi-docstore = { path = "../omnia/crates/wasi-docstore" }
-# omnia-wasi-http = { path = "../omnia/crates/wasi-http" }
-# omnia-wasi-identity = { path = "../omnia/crates/wasi-identity" }
-# omnia-wasi-keyvalue = { path = "../omnia/crates/wasi-keyvalue" }
-# omnia-wasi-messaging = { path = "../omnia/crates/wasi-messaging" }
-# omnia-wasi-model = { path = "../omnia/crates/wasi-model" }
-# omnia-wasi-otel = { path = "../omnia/crates/wasi-otel" }
-# omnia-wasi-sql = { path = "../omnia/crates/wasi-sql" }
-# omnia-wasi-vault = { path = "../omnia/crates/wasi-vault" }
-# omnia-wasi-vcs = { path = "../omnia/crates/wasi-vcs" }
+omnia = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-core = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-plugin = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-sdk = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-test = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-wasi-blobstore = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-wasi-docstore = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-wasi-http = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-wasi-identity = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-wasi-keyvalue = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-wasi-messaging = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-wasi-model = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-wasi-otel = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-wasi-sql = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-wasi-vault = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
+omnia-wasi-vcs = { git = "https://github.com/augentic/omnia", rev = "32e27c74d58cd32dc79545e3346f9b89daa41888" }
 
 [profile.release]
 lto = true

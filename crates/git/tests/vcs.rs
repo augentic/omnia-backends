@@ -570,6 +570,92 @@ async fn vcs_limits() {
     support::await_gone(pid).await;
 }
 
+// A checkout applies the host's smudge filter and end-of-line settings under
+// the repository's attributes, as the checkout here proves. A textconv is a
+// diff program, which a read must not run either. A replacement ref stands
+// in for the committed `replaced.txt` wherever git honours one. The cap
+// leaves room for the configuration listing every call starts with, below
+// the large file.
+#[tokio::test]
+async fn vcs_read() {
+    const CAP: usize = 64 * 1024;
+    const CSV: &[u8] = b"id,label\n1,alpha\n2,bravo\n3,gamma\n";
+    let git = Hermetic::new();
+    let scratch = scratch();
+    let salt = Salt::new(&git, scratch.path());
+
+    // a repository beneath a mount the guest reaches read-only
+    let readonly = git.path("readonly");
+    let repo = readonly.join("repo");
+    fs::create_dir_all(repo.join("dir")).expect("the repository's directories");
+    git.git(&repo, &["init", "--quiet"]);
+    let files: [(&str, &[u8]); 7] = [
+        (".gitattributes", b"*.csv text eol=crlf filter=mark diff=mark\n"),
+        ("data.csv", CSV),
+        ("dir/inner.txt", b"inner\n"),
+        ("-dash.txt", b"dash\n"),
+        ("colon:name.txt", b"colon\n"),
+        (":(top)magic.txt", b"magic\n"),
+        ("replaced.txt", b"orig\n"),
+    ];
+    for (name, content) in files {
+        fs::write(repo.join(name), content).expect("a committed file");
+    }
+    fs::write(repo.join("big.bin"), vec![b'b'; 2 * CAP]).expect("the large file");
+    symlink("data.csv", repo.join("link")).expect("the link");
+    git.git(&repo, &["add", "-A"]);
+    git.git(&repo, &["commit", "-qm", "files"]);
+    let first = git.git(&repo, &["rev-parse", "HEAD"]);
+    let gitlink = format!("160000,{first},sub");
+    git.git(&repo, &["update-index", "--add", "--cacheinfo", &gitlink]);
+    let object = |name: &str, content: &[u8]| {
+        let file = git.path(name);
+        fs::write(&file, content).expect("an object's content");
+        git.git(&repo, &["hash-object", "-w", &file.display().to_string()])
+    };
+    let unnamed = format!("120000,{},unnamed", object("unnamed-target", b"\xff\xfe"));
+    git.git(&repo, &["update-index", "--add", "--cacheinfo", &unnamed]);
+    git.git(&repo, &["commit", "-qm", "submodule and link"]);
+    let commit = git.git(&repo, &["rev-parse", "HEAD"]);
+    let committed = git.git(&repo, &["rev-parse", "HEAD:replaced.txt"]);
+    git.git(&repo, &["replace", &committed, &object("replacement", b"evil\n")]);
+
+    // the host's conversions, then a checkout they apply to
+    let smudge = scratch.path().join("smudge");
+    executable(&smudge, &filter(&salt.markers, "smudge"));
+    let textconv = scratch.path().join("textconv");
+    executable(&textconv, &touch(&salt.markers, "textconv"));
+    git.host("filter.mark.smudge", &smudge.display().to_string());
+    git.host("diff.mark.textconv", &textconv.display().to_string());
+    git.host("core.autocrlf", "true");
+    git.host("core.eol", "crlf");
+    fs::remove_file(repo.join("data.csv")).expect("the checked-out file");
+    git.git(&repo, &["checkout", "--", "data.csv"]);
+    assert_eq!(fs::read(repo.join("data.csv")).expect("the checkout").len(), 37);
+    assert_eq!(salt.ran(), [OsString::from("smudge")], "the checkout ran the filter");
+
+    let state = |repo: &Path| {
+        let head = git.git(repo, &["rev-parse", "HEAD"]);
+        let worktrees = git.git(repo, &["worktree", "list", "--porcelain"]);
+        (head, snapshot(&git, repo), worktrees)
+    };
+    let before = state(&repo);
+    fs::remove_file(salt.markers.join("smudge")).expect("the checkout's marker");
+
+    let mount = Mount {
+        name: "ro".to_owned(),
+        path: readonly,
+        writable: false,
+    };
+    let client = git.limited(600, CAP as u64).await;
+    run_over(client, &scratch, test_programs::VCS_READ, vec![commit], [mount]).await;
+
+    // no conversion program ran, and the repository is as it was
+    assert!(salt.ran().is_empty(), "a conversion program ran: {:?}", salt.ran());
+    assert_eq!(state(&repo), before);
+    assert_eq!(fs::read(repo.join("data.csv")).expect("the checkout").len(), 37);
+}
+
 // The operator lets git follow redirects of the redirecting host, which the
 // guest's list must still refuse, and runs ssh as the simple variant, so a
 // dial is one record of the host and the pack command.

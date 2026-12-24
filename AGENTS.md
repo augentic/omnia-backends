@@ -14,8 +14,10 @@ request's own worker grant by the kernel, whichever model answers.
 `omnia-azure-blob` additionally implements `omnia_plugin::PackageStore` (the
 store the `RegistryClient` acquirer reads before any registry and writes
 what it fetches to); registry acquisition itself, and the local `FsStore`,
-live in `omnia-plugin`. The workspace targets Omnia 0.40.0, declared once
-under `[workspace.dependencies]` in the root `Cargo.toml`.
+live in `omnia-plugin`. The workspace targets Omnia 0.41.0, declared once
+under `[workspace.dependencies]` in the root `Cargo.toml`. Until 0.41.0 is
+published, `[patch.crates-io]` pins every Omnia crate to an exact commit of
+`augentic/omnia`, by the maintainer's instruction.
 
 ## Key commands
 

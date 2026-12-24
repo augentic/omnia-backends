@@ -98,29 +98,11 @@ impl Session {
         self.0.access
     }
 
-    /// Whether the processes may write their working directory.
-    ///
-    /// A lend is writable where the backend lent it so. A private directory
-    /// always is.
-    #[must_use]
-    pub fn writable(&self) -> bool {
-        self.0.writable
-    }
-
     /// The session's own scratch directory: the processes' `HOME` and
     /// `TMPDIR`.
     #[must_use]
     pub fn scratch(&self) -> &Path {
         &self.0.scratch
-    }
-
-    /// The directories the processes read beside the system's, their working
-    /// directory, and their scratch.
-    ///
-    /// These are the grant's `read` roots that exist, canonical.
-    #[must_use]
-    pub fn read_roots(&self) -> &[PathBuf] {
-        &self.0.read
     }
 
     /// A command running `program` inside the session.
@@ -129,8 +111,8 @@ impl Session {
     ///   host's. What the caller adds to it rides.
     /// - The command's working directory is the session's, entered through
     ///   its open descriptor before `program` runs. The kernel boundary is
-    ///   laid over that descriptor too, read-only where the session is not
-    ///   [`writable`](Self::writable).
+    ///   laid over that descriptor too, read-only when the lend is not
+    ///   [`writable`](Lend::writable).
     /// - A bare `program` is resolved against the host's `PATH` as
     ///   connecting read it, never one the grant set. An absent one is
     ///   refused before any spawn, and no grant chooses the program.

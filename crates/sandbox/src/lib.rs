@@ -100,6 +100,7 @@ impl Sandbox {
     ///
     /// - `inherit` names a variable the sandbox sets itself, one in
     ///   `refused`, one the dynamic loader reads, or a `GIT_DIR` sibling
+    /// - on macOS, an entry in [`Options::workspace_denied_dirs`] is invalid
     /// - the host cannot enforce a kernel boundary
     pub async fn connect(mut options: Options) -> Result<Self> {
         // check options
@@ -118,10 +119,15 @@ impl Sandbox {
             env::vars_os().filter(|(name, _)| inherits(name, options.inherit)).collect();
         let home = async { tokio::fs::canonicalize(env::var_os("HOME")?).await.ok() }.await;
 
+        #[cfg(target_os = "macos")]
+        let kernel = Kernel::probe(&options.workspace_denied_dirs).await?;
+        #[cfg(target_os = "linux")]
+        let kernel = Kernel::probe().await?;
+
         Ok(Self {
             options,
             inherited,
-            kernel: Arc::new(Kernel::probe().await?),
+            kernel: Arc::new(kernel),
             home,
         })
     }
@@ -196,8 +202,8 @@ impl Sandbox {
     /// whatever its path reads as later. Beside a [`Session`]'s process:
     ///
     /// - it reaches no network, loopback and unix sockets included
-    /// - nothing beneath a root is closed to it, `.git` and `.emery`
-    ///   included
+    /// - nothing beneath a root is closed to it, not even `.git` or the
+    ///   directories in [`Options::workspace_denied_dirs`]
     /// - it inherits nothing of the host, so its caller sets its whole
     ///   environment
     ///
@@ -388,6 +394,12 @@ pub struct Options {
     /// Resolved at connect: canonical where the directory exists, absolute
     /// otherwise.
     pub shell_roots: Vec<PathBuf>,
+    /// Extra directories a session's processes may neither read nor write on macOS.
+    ///
+    /// Each entry is a single directory name in the session's working
+    /// directory, not `.` or `..`. The list defaults to empty. Seatbelt
+    /// always denies `.git`. Linux ignores the list.
+    pub workspace_denied_dirs: Vec<PathBuf>,
     /// Host environment variables a sandboxed process inherits, by name.
     pub inherit: &'static [&'static str],
     /// Environment variable names that must never reach a sandboxed process.

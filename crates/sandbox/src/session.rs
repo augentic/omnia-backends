@@ -326,8 +326,8 @@ pub struct Place<'a> {
     pub read: Vec<Root<'a>>,
     pub write: Vec<Root<'a>>,
     // Whether `dir` is a session's working directory, which its processes
-    // never remove, whose ancestors they list, and whose `.git` and `.emery`
-    // are closed to them.
+    // never remove, whose ancestors they list, and beneath which `.git`
+    // and the configured directories are closed to them.
     #[cfg_attr(
         target_os = "linux",
         expect(

@@ -67,6 +67,7 @@ impl Connect for Client {
         } else {
             let sandbox = Sandbox::connect(Options {
                 shell_roots: options.shell_roots,
+                workspace_denied_dirs: options.workspace_denied_dirs,
                 inherit: shell::INHERIT,
                 refused: shell::REFUSED,
             })
@@ -115,6 +116,12 @@ pub struct ConnectOptions {
     /// sandbox is initialized and worker grants are refused.
     #[env(from = "GENAI_SHELL_ROOTS", default = "", with = omnia::env::paths)]
     pub shell_roots: Vec<PathBuf>,
+    /// Extra directories shell commands may neither read nor write on macOS.
+    ///
+    /// Each entry is a single directory name at the workspace root, not `.` or `..`.
+    /// The list defaults to empty and does not enable the shell.
+    #[env(from = "GENAI_WORKSPACE_DENIED_DIRS", default = "", with = omnia::env::paths)]
+    pub workspace_denied_dirs: Vec<PathBuf>,
     /// Maximum provider round-trips per completion before it is
     /// `exhausted`.
     #[env(from = "GENAI_MAX_ROUNDS", default = "128")]

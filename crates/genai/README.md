@@ -141,6 +141,7 @@ socket the server is closing.
 | `GENAI_MODEL` | no | `gpt-5.5` | Model id for a request that opens the model `default` |
 | `GENAI_ENDPOINT` | no | | Base URL every request goes to in place of the provider's own (a self-hosted gateway or proxy) |
 | `GENAI_SHELL_ROOTS` | no | | Trees a lent workspace at or beneath which runs with the `shell` tool, `:`-separated, relative to the invocation directory; none configures no shell |
+| `GENAI_WORKSPACE_DENIED_DIRS` | no | empty | `:`-separated names of directories at the workspace root that shell commands cannot read or write on macOS |
 | `GENAI_MAX_ROUNDS` | no | `128` | Provider round-trips one completion may make before it is ended as `exhausted` |
 | `GENAI_MAX_TOOL_CALLS` | no | `128` | Guest tool calls one completion may make before it is `exhausted` (the host's default is 32) |
 | `GENAI_MAX_CANDIDATES` | no | `2` | Candidates one completion may offer the guest's `check`; the rejection of the last is `exhausted` carrying the correction |
@@ -217,6 +218,13 @@ name changes nothing a command reaches. `$WORKSPACE` names where the
 directory stands as the command starts. A lend the guest mounted read-only
 stays read-only to every command, which writes only its scratch. A lend that
 has left every shell root by the time its session opens is `invalid`.
+
+On macOS, shell commands cannot read or write `.git` or the directories in
+`GENAI_WORKSPACE_DENIED_DIRS`, including their contents. Empty entries are
+skipped. On macOS with shell roots configured, the client rejects `.` and
+`..` at connect, along with any entry containing `/`. The list does not enable the
+shell or restrict the host's `read` and `list` tools. Linux applies neither
+directory denial. Configure Cursor separately if you use both backends.
 
 What the shell reaches beyond the lend is the `worker` grant the lend
 carries — the `egress` hosts, `~/` `read` roots, and `env` the guest spells
@@ -316,7 +324,8 @@ let client = Client::connect_with(ConnectOptions {
 let client = Client::connect_with(ConnectOptions {
     model: "openai::qwen3-coder".into(),
     endpoint: Some("http://127.0.0.1:8000/v1/".into()),
-    shell_roots: vec![".emery/vcs/worktrees".into(), ".emery/vcs/integration".into()],
+    shell_roots: vec!["/srv/checkouts".into()],
+    workspace_denied_dirs: vec![".private".into(), ".state".into()],
     ..ConnectOptions::load_env()?
 }).await?;
 ```

@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
 use std::os::fd::{AsRawFd as _, BorrowedFd};
-use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -93,15 +93,26 @@ const NODES: [&str; 3] = ["/tmp", "/etc", "/var"];
 const PROBE: &str = "(version 1)(allow default)";
 const PROBE_BOUND: Duration = Duration::from_secs(10);
 
-// The Seatbelt profile's fixed part, settled at connect: the system roots
-// the host has.
+// The fixed part of every profile, settled at connect.
 #[derive(Debug)]
 pub struct Seatbelt {
     system: Vec<PathBuf>,
+    workspace_denied_dirs: Vec<PathBuf>,
 }
 
 impl Seatbelt {
-    pub async fn probe() -> Result<Self> {
+    pub async fn probe(extra_dirs: &[PathBuf]) -> Result<Self> {
+        let mut workspace_denied_dirs = vec![PathBuf::from(".git")];
+        for dir in extra_dirs {
+            let name = dir.as_os_str();
+            ensure!(
+                dir.file_name() == Some(name) && !name.as_bytes().contains(&0),
+                "workspace_denied_dirs entry `{}` must be a single directory name",
+                dir.display()
+            );
+            workspace_denied_dirs.push(dir.clone());
+        }
+
         ensure!(Path::new(SANDBOX_EXEC).exists(), "`{SANDBOX_EXEC}` is not available");
         let output = timeout(
             PROBE_BOUND,
@@ -122,7 +133,10 @@ impl Seatbelt {
                 system.push(root);
             }
         }
-        Ok(Self { system })
+        Ok(Self {
+            system,
+            workspace_denied_dirs,
+        })
     }
 
     // `sandbox-exec -p <profile> -D<KEY>=<path>.. -- <program>`: the profile
@@ -173,8 +187,7 @@ impl Seatbelt {
             profile.push_str(")\n");
         }
 
-        // a session's working directory kept, and the engine's own directories
-        // beneath it closed after its grant
+        // session workspace protections
         let workspace = if place.session { Some(Self::held_path(place.dir)?) } else { None };
         if let Some(workspace) = &workspace {
             let cwd = params.add("CWD".to_owned(), workspace);
@@ -182,13 +195,13 @@ impl Seatbelt {
                 profile,
                 "(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal {cwd})))"
             );
-            let git = params.add("CWD_GIT".to_owned(), &workspace.join(".git"));
-            let emery = params.add("CWD_EMERY".to_owned(), &workspace.join(".emery"));
-            let _ = writeln!(
-                profile,
-                "(deny file-read* file-write* (literal {git}) (subpath {git}) (literal {emery}) \
-                 (subpath {emery}))"
-            );
+            for (index, dir) in self.workspace_denied_dirs.iter().enumerate() {
+                let path = params.add(format!("DENIED_{index}"), &workspace.join(dir));
+                let _ = writeln!(
+                    profile,
+                    "(deny file-read* file-write* (literal {path}) (subpath {path}))"
+                );
+            }
         }
 
         // the root, which a process reads to start, and the metadata a

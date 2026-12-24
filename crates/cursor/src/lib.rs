@@ -66,6 +66,7 @@ impl Connect for Client {
 
         let sandbox = Sandbox::connect(Options {
             shell_roots: options.shell_roots,
+            workspace_denied_dirs: options.workspace_denied_dirs,
             inherit: worker::INHERIT,
             refused: worker::REFUSED,
         })
@@ -127,6 +128,12 @@ pub struct ConnectOptions {
     /// own rules and to nothing of the deployment's.
     #[env(from = "CURSOR_SHELL_ROOTS", default = "", with = omnia::env::paths)]
     pub shell_roots: Vec<PathBuf>,
+    /// Extra directories a worker may neither read nor write on macOS.
+    ///
+    /// Each entry is a single directory name at the workspace root, not `.` or `..`.
+    /// The list defaults to empty. Seatbelt always denies `.git`.
+    #[env(from = "CURSOR_WORKSPACE_DENIED_DIRS", default = "", with = omnia::env::paths)]
+    pub workspace_denied_dirs: Vec<PathBuf>,
     /// Whether the logs show what a model reads, writes and runs, which is off by default.
     ///
     /// That content can hold the files a guest lends and the credentials a

@@ -50,7 +50,7 @@ impl Connect for Client {
             "KAFKA_USERNAME and KAFKA_PASSWORD must be set together"
         );
 
-        let mut config = ClientConfig::from(&options);
+        let mut config = options.client_config();
         let subscription = options.consumer.map(ConsumerOptions::subscription).transpose()?;
 
         let shared = Shared::new();
@@ -158,6 +158,27 @@ pub struct ConnectOptions {
     pub registry: Option<RegistryOptions>,
 }
 
+impl ConnectOptions {
+    fn client_config(&self) -> ClientConfig {
+        let mut config = ClientConfig::new();
+
+        config.set("client.id", format!("{}-{}", self.client_id, random_range(1000..9999)));
+        config.set("bootstrap.servers", &self.brokers);
+
+        // sasl authentication
+        if let Some(user) = &self.username
+            && let Some(pass) = &self.password
+        {
+            config.set("security.protocol", "SASL_SSL");
+            config.set("sasl.mechanisms", "PLAIN");
+            config.set("sasl.username", user);
+            config.set("sasl.password", pass);
+        }
+
+        config
+    }
+}
+
 impl Debug for ConnectOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectOptions")
@@ -238,27 +259,6 @@ fn partitioner(value: &str) -> Result<PartitionerScheme, &'static str> {
 }
 
 pub use partitioner::PartitionerScheme;
-
-impl From<&ConnectOptions> for ClientConfig {
-    fn from(kafka: &ConnectOptions) -> Self {
-        let mut config = Self::new();
-
-        config.set("client.id", format!("{}-{}", kafka.client_id, random_range(1000..9999)));
-        config.set("bootstrap.servers", &kafka.brokers);
-
-        // sasl authentication
-        if let Some(user) = &kafka.username
-            && let Some(pass) = &kafka.password
-        {
-            config.set("security.protocol", "SASL_SSL");
-            config.set("sasl.mechanisms", "PLAIN");
-            config.set("sasl.username", user);
-            config.set("sasl.password", pass);
-        }
-
-        config
-    }
-}
 
 type KafkaProducer = ThreadedProducer<DeliveryContext, Partitioner>;
 

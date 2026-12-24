@@ -573,7 +573,8 @@ async fn vcs_limits() {
 // A checkout applies the host's smudge filter and end-of-line settings under
 // the repository's attributes, as the checkout here proves. A textconv is a
 // diff program, which a read must not run either. A replacement ref stands
-// in for the committed `replaced.txt` wherever git honours one. The cap
+// in for the committed `replaced.txt` wherever git honours one, and the
+// repository's own configuration asks git to. The cap
 // leaves room for the configuration listing every call starts with, below
 // the large file.
 #[tokio::test]
@@ -619,6 +620,7 @@ async fn vcs_read() {
     let commit = git.git(&repo, &["rev-parse", "HEAD"]);
     let committed = git.git(&repo, &["rev-parse", "HEAD:replaced.txt"]);
     git.git(&repo, &["replace", &committed, &object("replacement", b"evil\n")]);
+    git.git(&repo, &["config", "core.useReplaceRefs", "true"]);
 
     // the host's conversions, then a checkout they apply to
     let smudge = scratch.path().join("smudge");

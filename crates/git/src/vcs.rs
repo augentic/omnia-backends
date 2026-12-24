@@ -600,6 +600,11 @@ const REV_PARSE: [&str; 4] = ["rev-parse", "--verify", "--quiet", "--end-of-opti
 const READING: [(&str, &str); 2] =
     [("GIT_LITERAL_PATHSPECS", "1"), ("GIT_NO_REPLACE_OBJECTS", "1")];
 
+// A git before 2.42 lets a repository's `core.useReplaceRefs` override
+// `GIT_NO_REPLACE_OBJECTS`. Command-line configuration outranks the
+// repository's on every git, so a read sets this too.
+const NO_REPLACE: [&str; 2] = ["-c", "core.useReplaceRefs=false"];
+
 // The gitdir and common directory `--absolute-git-dir --git-common-dir`
 // printed: the gitdir absolute; the common absolute, worktree-relative as
 // `.git` where it is the gitdir itself, or relative to the gitdir where a
@@ -802,25 +807,30 @@ impl<'a> Repo<'a> {
     }
 
     async fn rev_parse(&self, revision: &str) -> Result<String> {
-        self.rev_parse_under(revision, &[]).await
+        self.rev_parse_under(revision, &[], &[]).await
     }
 
-    async fn rev_parse_under(&self, revision: &str, env: &[(&str, &OsStr)]) -> Result<String> {
+    // `rev_parse` with `config` leading the subcommand and `env` set.
+    async fn rev_parse_under(
+        &self, revision: &str, config: &[&str], env: &[(&str, &OsStr)],
+    ) -> Result<String> {
         validate_arg(revision)?;
         let spec = format!("{revision}^{{commit}}");
-        let output = self.exec(REV_PARSE.into_iter().chain([spec.as_str()]), env).await?;
+        let args = config.iter().copied().chain(REV_PARSE).chain([spec.as_str()]);
+        let output = self.exec(args, env).await?;
         commit_of(&output, revision)
     }
 
     // What `revision` holds at `path`, none where it holds nothing there.
-    // Every process runs under `READING`. A link leading to the path is never
-    // followed. Plain `cat-file` runs no filter or textconv and applies no
-    // attribute or end-of-line setting, whatever the configuration says.
+    // Every process runs under `READING` and `NO_REPLACE`. A link leading to
+    // the path is never followed. Plain `cat-file` runs no filter or textconv
+    // and applies no attribute or end-of-line setting, whatever the
+    // configuration says.
     async fn entry(&self, revision: &str, path: &str, limit: u64) -> Result<Option<Entry>> {
         let env = READING.map(|(key, value)| (key, OsStr::new(value)));
-        let commit = self.rev_parse_under(revision, &env).await?;
-        let args = ["ls-tree", "-z", "--long", "--full-tree", &commit, "--", path];
-        let output = self.exec(args, &env).await?;
+        let commit = self.rev_parse_under(revision, &NO_REPLACE, &env).await?;
+        let ls_tree = ["ls-tree", "-z", "--long", "--full-tree", &commit, "--", path];
+        let output = self.exec(NO_REPLACE.into_iter().chain(ls_tree), &env).await?;
         if !output.status.success() {
             return Err(self.refuse(&output, &commit).into());
         }
@@ -847,7 +857,8 @@ impl<'a> Repo<'a> {
     }
 
     async fn blob(&self, object: &str, env: &[(&str, &OsStr)]) -> Result<Vec<u8>> {
-        let output = self.exec(["cat-file", "blob", object], env).await?;
+        let args = NO_REPLACE.into_iter().chain(["cat-file", "blob", object]);
+        let output = self.exec(args, env).await?;
         if !output.status.success() {
             return Err(self.refuse(&output, object).into());
         }

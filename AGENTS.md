@@ -14,8 +14,10 @@ request's own worker grant by the kernel, whichever model answers.
 `omnia-azure-blob` additionally implements `omnia_plugin::PackageStore` (the
 store the `RegistryClient` acquirer reads before any registry and writes
 what it fetches to); registry acquisition itself, and the local `FsStore`,
-live in `omnia-plugin`. The workspace targets Omnia 0.40.0, declared once
-under `[workspace.dependencies]` in the root `Cargo.toml`.
+live in `omnia-plugin`. The workspace targets Omnia 0.41.0, declared once
+under `[workspace.dependencies]` in the root `Cargo.toml`. Until 0.41.0 is
+published, `[patch.crates-io]` pins every Omnia crate to an exact commit of
+`augentic/omnia`, by the maintainer's instruction.
 
 ## Key commands
 
@@ -178,8 +180,10 @@ so the policy splits into three tiers:
   `cfg(test)`, which the binary never is (`test = false`, `bench = false`).
 - Bump the Omnia runtime crates together in `[workspace.dependencies]`
   and run `cargo update -p omnia-sdk` to re-lock them as one. Never commit
-  a Git or path override to chase an unreleased change; `cargo publish`
-  ignores patches.
+  a Git or path override to chase an unreleased change unless the
+  maintainer instructs it, as for the Omnia 0.41.0 pin in the Overview.
+  `cargo publish` ignores patches, so a release first replaces every such
+  pin with a published version.
   `.cargo/config.toml` carries
   `registry.global-min-publish-age = "7 days"` commented out. Stable cargo
   enforces it once set, and re-locking onto a freshly published omnia line

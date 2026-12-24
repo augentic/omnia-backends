@@ -55,3 +55,5 @@ unused = "warn"
 
 [sources]
 unknown-git = "deny"
+# the unreleased Omnia 0.41.0 the `[patch.crates-io]` pins in `Cargo.toml` name
+allow-git = ["https://github.com/augentic/omnia"]

@@ -21,8 +21,8 @@ use anyhow::{Context as _, Result};
 use futures::FutureExt as _;
 use omnia::{FutureResult, Grants};
 use omnia_wasi_vcs::{
-    Change, ChangeKind, CloneOptions, Conflict, Error, LogEntry, Merged, Place, Precondition, Rule,
-    VcsClient,
+    Change, ChangeKind, CloneOptions, Conflict, Entry, Error, LogEntry, Merged, Place,
+    Precondition, Rule, VcsClient,
 };
 use tempfile::TempDir;
 use tokio::process::Command;
@@ -44,6 +44,18 @@ impl VcsClient for Client {
         tracing::trace!("resolving {revision} in {}", repo.path().display());
         let client = self.call();
         async move { client.rev_parse(&repo, &revision).await }.boxed()
+    }
+
+    fn read(
+        &self, repo: Place, revision: String, path: String, limit: u64,
+    ) -> FutureResult<Option<Entry>> {
+        tracing::trace!("reading {path} at {revision} in {}", repo.path().display());
+        let client = self.call();
+        async move {
+            let repo = Repo::open(&client, &repo, false).await?;
+            repo.entry(&revision, &path, limit).await
+        }
+        .boxed()
     }
 
     fn descends(&self, repo: Place, ancestor: String, descendant: String) -> FutureResult<bool> {
@@ -583,6 +595,16 @@ impl Client {
 // `rev-parse` held to one revision, never an option, whatever it names.
 const REV_PARSE: [&str; 4] = ["rev-parse", "--verify", "--quiet", "--end-of-options"];
 
+// What a read runs under: a guest's path is a literal pathspec, never a
+// pattern, and no replacement ref stands in for an object the commit holds.
+const READING: [(&str, &str); 2] =
+    [("GIT_LITERAL_PATHSPECS", "1"), ("GIT_NO_REPLACE_OBJECTS", "1")];
+
+// A git before 2.42 lets a repository's `core.useReplaceRefs` override
+// `GIT_NO_REPLACE_OBJECTS`. Command-line configuration outranks the
+// repository's on every git, so a read sets this too.
+const NO_REPLACE: [&str; 2] = ["-c", "core.useReplaceRefs=false"];
+
 // The gitdir and common directory `--absolute-git-dir --git-common-dir`
 // printed: the gitdir absolute; the common absolute, worktree-relative as
 // `.git` where it is the gitdir itself, or relative to the gitdir where a
@@ -785,10 +807,62 @@ impl<'a> Repo<'a> {
     }
 
     async fn rev_parse(&self, revision: &str) -> Result<String> {
+        self.rev_parse_under(revision, &[], &[]).await
+    }
+
+    // `rev_parse` with `config` leading the subcommand and `env` set.
+    async fn rev_parse_under(
+        &self, revision: &str, config: &[&str], env: &[(&str, &OsStr)],
+    ) -> Result<String> {
         validate_arg(revision)?;
         let spec = format!("{revision}^{{commit}}");
-        let output = self.exec(REV_PARSE.into_iter().chain([spec.as_str()]), &[]).await?;
+        let args = config.iter().copied().chain(REV_PARSE).chain([spec.as_str()]);
+        let output = self.exec(args, env).await?;
         commit_of(&output, revision)
+    }
+
+    // What `revision` holds at `path`, none where it holds nothing there.
+    // Every process runs under `READING` and `NO_REPLACE`. A link leading to
+    // the path is never followed. Plain `cat-file` runs no filter or textconv
+    // and applies no attribute or end-of-line setting, whatever the
+    // configuration says.
+    async fn entry(&self, revision: &str, path: &str, limit: u64) -> Result<Option<Entry>> {
+        let env = READING.map(|(key, value)| (key, OsStr::new(value)));
+        let commit = self.rev_parse_under(revision, &NO_REPLACE, &env).await?;
+        let ls_tree = ["ls-tree", "-z", "--long", "--full-tree", &commit, "--", path];
+        let output = self.exec(NO_REPLACE.into_iter().chain(ls_tree), &env).await?;
+        if !output.status.success() {
+            return Err(self.refuse(&output, &commit).into());
+        }
+        match listed(&output.stdout, path)? {
+            None => Ok(None),
+            Some(Listed::Other) => Ok(Some(Entry::Other)),
+            Some(Listed::File { size, .. }) if size > limit => {
+                let message = format!("`{path}` is {size} bytes, over the limit of {limit}");
+                Err(Error::Invalid(message).into())
+            }
+            Some(Listed::File { object, .. }) => {
+                Ok(Some(Entry::File(self.blob(&object, &env).await?)))
+            }
+            Some(Listed::Link { object }) => {
+                let target =
+                    String::from_utf8(self.blob(&object, &env).await?).map_err(|error| {
+                        Error::Invalid(format!(
+                            "the link at `{path}` names a target that is not UTF-8: {error}"
+                        ))
+                    })?;
+                Ok(Some(Entry::Link(target)))
+            }
+        }
+    }
+
+    async fn blob(&self, object: &str, env: &[(&str, &OsStr)]) -> Result<Vec<u8>> {
+        let args = NO_REPLACE.into_iter().chain(["cat-file", "blob", object]);
+        let output = self.exec(args, env).await?;
+        if !output.status.success() {
+            return Err(self.refuse(&output, object).into());
+        }
+        Ok(output.stdout)
     }
 
     // How a transport runs — the URL it reaches, the proxy it crosses, the
@@ -1135,6 +1209,48 @@ fn entries(output: &str) -> Vec<LogEntry> {
             message: message.trim_end_matches('\n').to_owned(),
         })
         .collect()
+}
+
+// What `ls-tree --long` lists at a path.
+enum Listed {
+    File { object: String, size: u64 },
+    Link { object: String },
+    // A tree or a submodule.
+    Other,
+}
+
+// The record of `ls-tree -z --long` naming `path` exactly, none where git
+// listed nothing for it. Each record is `<mode> <type> <object> <size>`, a
+// tab, then the path.
+fn listed(output: &[u8], path: &str) -> Result<Option<Listed>> {
+    let record = output.split(|&byte| byte == 0).find_map(|record| {
+        let tab = record.iter().position(|&byte| byte == b'\t')?;
+        (&record[tab + 1..] == path.as_bytes()).then(|| &record[..tab])
+    });
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    let shown = String::from_utf8_lossy(record);
+    let [mode, _, object, size] = shown.split_whitespace().collect::<Vec<_>>()[..] else {
+        let message = format!("unrecognised `ls-tree` record for `{path}`: {shown}");
+        return Err(Error::Other(message).into());
+    };
+    let object = object.to_owned();
+    let listed = match mode {
+        "100644" | "100755" => {
+            let size = size.parse().map_err(|error| {
+                Error::Other(format!("`ls-tree` sized `{path}` as {size}: {error}"))
+            })?;
+            Listed::File { object, size }
+        }
+        "120000" => Listed::Link { object },
+        "040000" | "160000" => Listed::Other,
+        mode => {
+            let message = format!("`{path}` has mode {mode}, which git does not commit");
+            return Err(Error::Other(message).into());
+        }
+    };
+    Ok(Some(listed))
 }
 
 // One change per path from `status --porcelain -z`, the index and tree

@@ -20,6 +20,7 @@ use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use omnia::{Connect, FromEnv};
 pub use omnia_sandbox::Exit;
+use omnia_sandbox::{Options, Sandbox, Session};
 pub use protocol::{RpcError, RunStatus};
 use tokio::time::Instant;
 use tracing::instrument;
@@ -33,6 +34,7 @@ pub struct Client {
     deadlines: Deadlines,
     model: String,
     api_key: Option<String>,
+    sandbox: Arc<Sandbox>,
     pool: Arc<Pool>,
     max_tool_calls: u32,
     log_content: bool,
@@ -45,6 +47,7 @@ impl std::fmt::Debug for Client {
             .field("model", &self.model)
             .field("max_tool_calls", &self.max_tool_calls)
             .field("log_content", &self.log_content)
+            .field("sandbox", self.sandbox.options())
             .field("pool", &self.pool)
             .finish_non_exhaustive()
     }
@@ -61,13 +64,14 @@ impl Connect for Client {
         ensure!(options.max_agents > 0, "max_agents must be greater than 0");
         ensure!(options.max_tool_calls > 0, "max_tool_calls must be greater than 0");
 
-        let pool = Pool::connect(
-            options.max_agents,
-            &options.backend_url,
-            options.shell_roots,
-            options.log_content,
-        )
+        let sandbox = Sandbox::connect(Options {
+            shell_roots: options.shell_roots,
+            inherit: worker::INHERIT,
+            refused: worker::REFUSED,
+        })
         .await?;
+        let pool =
+            Pool::connect(options.max_agents, &options.backend_url, options.log_content).await?;
 
         Ok(Self {
             deadlines: Deadlines {
@@ -76,6 +80,7 @@ impl Connect for Client {
             },
             model: options.model,
             api_key,
+            sandbox: Arc::new(sandbox),
             pool: Arc::new(pool),
             max_tool_calls: options.max_tool_calls,
             log_content: options.log_content,

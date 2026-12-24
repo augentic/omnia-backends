@@ -1,8 +1,8 @@
 //! One `cursor-sdk-bridge` process per live agent, behind a fair semaphore.
 //!
-//! The pool owns the worker sandbox, callback server, API relay, and
-//! `max_agents` slots. A completion prepares its [`Session`] before waiting
-//! for a slot, so invalid workspaces and grants fail early.
+//! The pool owns the callback server and API relay. A completion prepares
+//! its [`Session`] before waiting for one of `max_agents` slots, so invalid
+//! workspaces and grants fail early.
 //!
 //! A [`Lease`] contains:
 //!
@@ -15,23 +15,20 @@
 //! slot and callback route occupied.
 
 use std::fmt;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use omnia_sandbox::{Grant, Lend, Options, Sandbox, Session};
 use omnia_wasi_model::ToolHost;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 use crate::callback::{Callback, Registration, Route};
-use crate::elapsed_ms;
 use crate::relay::Relay;
-use crate::worker::{self, Worker};
+use crate::worker::Worker;
+use crate::{Session, elapsed_ms};
 
 pub struct Pool {
     permits: Arc<Semaphore>,
-    sandbox: Sandbox,
     callback: Callback,
     relay: Relay,
     max_agents: usize,
@@ -41,29 +38,14 @@ pub struct Pool {
 impl Pool {
     // Nothing is spawned until the first lease, so a missing or broken
     // binary surfaces as that lease's failure.
-    pub async fn connect(
-        max_agents: usize, backend_url: &str, shell_roots: Vec<PathBuf>, log_output: bool,
-    ) -> Result<Self> {
-        let sandbox = Sandbox::connect(Options {
-            shell_roots,
-            inherit: worker::INHERIT,
-            refused: worker::REFUSED,
-        })
-        .await?;
-
+    pub async fn connect(max_agents: usize, backend_url: &str, log_output: bool) -> Result<Self> {
         Ok(Self {
             permits: Arc::new(Semaphore::new(max_agents.min(Semaphore::MAX_PERMITS))),
-            sandbox,
             callback: Callback::bind().await?,
             relay: Relay::bind(backend_url).await?,
             max_agents,
             log_output,
         })
-    }
-
-    // The session a worker runs in, held to the sandbox before any slot is taken.
-    pub async fn prepare(&self, lend: Option<Lend<'_>>, grant: &Grant) -> Result<Session> {
-        self.sandbox.prepare(lend, grant).await
     }
 
     // Wait for a slot, in arrival order, then for the worker to run on,
@@ -103,7 +85,6 @@ impl fmt::Debug for Pool {
         f.debug_struct("Pool")
             .field("max_agents", &self.max_agents)
             .field("log_output", &self.log_output)
-            .field("sandbox", self.sandbox.options())
             .finish_non_exhaustive()
     }
 }

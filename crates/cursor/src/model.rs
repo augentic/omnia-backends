@@ -116,7 +116,7 @@ impl Client {
             read: worker.read.clone(),
             env: worker.env.clone(),
         });
-        let session = self.pool.prepare(lend.map(sandboxed), &grant).await.map_err(refusal)?;
+        let session = self.sandbox.prepare(lend.map(sandboxed), &grant).await.map_err(refusal)?;
 
         if worker.is_some() && session.access() != Access::Shell {
             let detail = if session.access().is_lent() {

@@ -16,8 +16,9 @@ store the `RegistryClient` acquirer reads before any registry and writes
 what it fetches to); registry acquisition itself, and the local `FsStore`,
 live in `omnia-plugin`. The workspace targets Omnia 0.41.0, declared once
 under `[workspace.dependencies]` in the root `Cargo.toml`. Until 0.41.0 is
-published, `[patch.crates-io]` pins every Omnia crate to an exact commit of
-`augentic/omnia`, by the maintainer's instruction.
+published, `[patch.crates-io]` points every Omnia crate at `augentic/omnia`
+with no rev, tag or branch, so it tracks `main`, by the maintainer's
+instruction. `Cargo.lock` records the commit; `cargo update` moves it.
 
 ## Key commands
 

@@ -24,11 +24,6 @@ async fn environment(session: &Session) -> BTreeMap<String, String> {
         .collect()
 }
 
-async fn pwd(session: &Session) -> String {
-    let output = sh(session, "pwd").output(BOUND).await.expect("pwd answers");
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
-}
-
 // What `prepare` runs `workspace` with, which `access` says beforehand.
 async fn access(sandbox: &Sandbox, workspace: Option<&Path>) -> Access {
     let dir = workspace.map(support::open);
@@ -82,14 +77,21 @@ async fn workspace_cwd() {
 
     assert_eq!(session.access(), Access::Read);
     assert!(session.access().is_lent());
-    assert!(session.writable());
     let cwd = session.cwd().expect("the working directory has a path");
     assert_eq!(
         cwd,
         std::fs::canonicalize(workspace.path().join("tree")).expect("the workspace exists"),
         "the session works where the lent directory stands, canonical"
     );
-    assert_eq!(pwd(&session).await, cwd.to_string_lossy());
+    write_cwd(&session, &cwd).await;
+    assert!(!workspace.path().join("made.txt").exists());
+}
+
+async fn write_cwd(session: &Session, cwd: &Path) {
+    let output = run(session, "pwd -P && echo made > made.txt").await;
+    passed(&output, "writing the working directory");
+    assert_eq!(text(&output.stdout), cwd.to_string_lossy());
+    assert_eq!(std::fs::read_to_string(cwd.join("made.txt")).expect("the file reads"), "made\n");
 }
 
 #[tokio::test]
@@ -99,11 +101,11 @@ async fn private_cwd() {
 
     assert_eq!(session.access(), Access::Private);
     assert!(!session.access().is_lent());
-    assert!(session.writable());
     let cwd = session.cwd().expect("the working directory has a path");
     let scratch = std::fs::canonicalize(session.scratch()).expect("the scratch exists");
     assert!(cwd.starts_with(&scratch), "{} is under the scratch", cwd.display());
-    assert_eq!(pwd(&session).await, cwd.to_string_lossy());
+    write_cwd(&session, &cwd).await;
+    assert!(!scratch.join("made.txt").exists());
 }
 
 // The tree is moved aside, and a link laid at its name, after the backend
@@ -197,7 +199,6 @@ async fn read_only_lend() {
     };
     let session = sandbox.prepare(Some(lend), &Grant::default()).await.expect("the lend holds");
 
-    assert!(!session.writable());
     let output = run(&session, "cat note.txt").await;
     passed(&output, "reading the working directory");
     assert_eq!(text(&output.stdout), "kept");
@@ -209,6 +210,8 @@ async fn read_only_lend() {
     assert!(!tree.join("made.txt").exists(), "a file was made");
     assert!(!tree.join("made").exists(), "a directory was made");
     passed(&run(&session, "echo made > \"$HOME/made.txt\"").await, "writing the scratch");
+    let made = session.scratch().join("made.txt");
+    assert_eq!(std::fs::read_to_string(made).expect("the scratch file reads"), "made\n");
 }
 
 // --- Shell by location ---
@@ -362,17 +365,12 @@ fn absent_read_root() {
         .expect("this test owns the process's subscriber");
     support::under_home(async |home| {
         std::fs::create_dir(home.join("present")).expect("a read root");
+        std::fs::write(home.join("present/note.txt"), "present").expect("a file to read");
         std::os::unix::fs::symlink(home.join("present"), home.join("link")).expect("a link");
         let sandbox = connect(Options::default()).await;
 
-        let session = support::granted(
-            &sandbox,
-            None,
-            &support::reading(&["~/missing", "~/present", "~/link"]),
-        )
-        .await;
-        assert_eq!(session.read_roots(), [home.join("present")], "present once, canonical");
-
+        let grant = support::reading(&["~/missing", "~/link"]);
+        let session = support::granted(&sandbox, None, &grant).await;
         let events = captured.events();
         let missing = home.join("missing");
         assert!(
@@ -383,7 +381,24 @@ fn absent_read_root() {
             }),
             "the skipped root is logged at WARN: {events:#?}"
         );
+
+        std::fs::create_dir(&missing).expect("the missing root appears after prepare");
+        let late = missing.join("note.txt");
+        std::fs::write(&late, "late").expect("a file beneath the skipped root");
+        assert_eq!(std::fs::read_to_string(&late).expect("the host reads it"), "late");
+        let output = cat(&session, &home.join("present/note.txt")).await;
+        passed(&output, "reading the link's target");
+        assert_eq!(output.stdout, b"present");
+        let output = cat(&session, &late).await;
+        assert!(!output.status.success(), "the skipped root became readable");
+        assert_eq!(output.stdout, b"");
     });
+}
+
+async fn cat(session: &Session, path: &Path) -> std::process::Output {
+    let mut command = session.command("cat").expect("cat is on PATH");
+    command.arg(path);
+    command.output(BOUND).await.expect("cat answers")
 }
 
 // A root that steps through `.` or `..` is refused as spelled, before it
@@ -421,8 +436,14 @@ fn read_root_bounds() {
 #[test]
 fn credential_roots() {
     support::under_home(async |home| {
-        std::fs::create_dir_all(home.join("tools/node")).expect("a toolchain");
-        std::fs::create_dir_all(home.join(".config/nvim")).expect("a tool's settings");
+        let roots = ["tools", "tools/node", ".config/nvim"];
+        for root in roots {
+            let dir = home.join(root);
+            std::fs::create_dir_all(&dir).expect("a read root");
+            std::fs::write(dir.join("name"), root).expect("a file to read");
+        }
+        let secret = home.join(".config/secret.txt");
+        std::fs::write(&secret, "private").expect("a file outside the grant");
         std::fs::create_dir(home.join(".ssh")).expect("a store");
         std::fs::create_dir(home.join("dotfiles")).expect("a tree a store resolves into");
         std::os::unix::fs::symlink(home.join("tools"), home.join("link")).expect("a link in");
@@ -434,10 +455,14 @@ fn credential_roots() {
 
         let grant = support::reading(&["~/tools", "~/tools/node", "~/link", "~/.config/nvim"]);
         let session = support::granted(&sandbox, None, &grant).await;
-        assert_eq!(
-            session.read_roots(),
-            [home.join("tools"), home.join("tools/node"), home.join(".config/nvim")]
-        );
+        for root in roots {
+            let output = cat(&session, &home.join(root).join("name")).await;
+            passed(&output, root);
+            assert_eq!(text(&output.stdout), root);
+        }
+        let output = cat(&session, &secret).await;
+        assert!(!output.status.success(), "a file beside the granted directory was readable");
+        assert_eq!(output.stdout, b"");
 
         for root in [
             "~/.ssh",

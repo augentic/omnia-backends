@@ -606,7 +606,7 @@ mod seatbelt {
     use std::path::{Path, PathBuf};
     use std::process::Output;
 
-    use omnia_sandbox::Options;
+    use omnia_sandbox::{Options, Sandbox};
 
     use super::support::{self, passed, run, text};
 
@@ -677,13 +677,19 @@ mod seatbelt {
     #[tokio::test]
     async fn engine_dirs() {
         let (_workspace, tree) = tree();
-        let sandbox = support::connect(Options::default()).await;
+        let sandbox = support::connect(Options {
+            workspace_denied_dirs: vec![".emery".into(), "src/private\"dir".into()],
+            ..Options::default()
+        })
+        .await;
+        let session = support::session(&sandbox, Some(&tree)).await;
 
-        let output = run(&support::session(&sandbox, Some(&tree)).await, "cat src/main.rs").await;
-        passed(&output, "reading a source file");
-        assert_eq!(text(&output.stdout), "fn main() {}");
+        let output = run(&session, "cat src/main.rs && echo made > src/new && cat src/new").await;
+        passed(&output, "reading and writing unlisted files");
+        assert_eq!(text(&output.stdout), "fn main() {}\nmade");
 
         for attempt in [
+            "mkdir 'src/private\"dir'",
             "cat .git/HEAD",
             "ls .git",
             "ls .emery",
@@ -693,12 +699,11 @@ mod seatbelt {
             "mv .git elsewhere",
             "rm -r .emery",
         ] {
-            let output = run(&support::session(&sandbox, Some(&tree)).await, attempt).await;
+            let output = run(&session, attempt).await;
             refused(&output, attempt);
         }
         // `rm -f` swallows the refusal, so what it removed is the check
-        let output =
-            run(&support::session(&sandbox, Some(&tree)).await, "rm -rf .git .emery").await;
+        let output = run(&session, "rm -rf .git .emery").await;
         passed(&output, "rm -rf reports nothing");
         assert_eq!(
             std::fs::read_to_string(tree.join(".git/HEAD")).expect("HEAD stays"),
@@ -709,6 +714,38 @@ mod seatbelt {
                 .expect("the store stays"),
             "{}\n"
         );
+    }
+
+    #[tokio::test]
+    async fn default_workspace_dirs() {
+        let (_workspace, tree) = tree();
+        let sandbox = support::connect(Options::default()).await;
+        let session = support::session(&sandbox, Some(&tree)).await;
+
+        let output = run(
+            &session,
+            "cd .emery/storage && cat revision.json && echo changed > revision.json \
+             && cat revision.json",
+        )
+        .await;
+        passed(&output, "reading and writing the unlisted directory");
+        assert_eq!(text(&output.stdout), "{}\nchanged");
+        for attempt in ["cat .git/HEAD", "touch .git/index"] {
+            refused(&run(&session, attempt).await, attempt);
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_workspace_dirs() {
+        for dir in ["", "/", "/outside", ".", "./store", "a/./b", "../outside", "a/../b", "a\0b"] {
+            let error = Sandbox::connect(Options {
+                workspace_denied_dirs: vec![dir.into()],
+                ..Options::default()
+            })
+            .await
+            .expect_err("an invalid workspace directory");
+            assert!(error.to_string().contains("workspace_denied_dirs"), "{dir:?}: {error}");
+        }
     }
 
     #[tokio::test]

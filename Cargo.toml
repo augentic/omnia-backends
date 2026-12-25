@@ -125,6 +125,14 @@ lto = true
 opt-level = "s"
 strip = true
 
+# No incremental cache or debugging information, to keep each checkout's
+# `target/` small. `CARGO_PROFILE_DEV_DEBUG=2` restores debugging information
+# for one command. A per-package `debug` key would outrank that variable and
+# the nested guest build's own, so none goes below.
+[profile.dev]
+debug = false
+incremental = false
+
 # Unoptimized cranelift is ~10x slower.
 [profile.dev.package]
 cranelift-codegen = { opt-level = 3 }

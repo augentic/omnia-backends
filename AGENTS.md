@@ -45,7 +45,9 @@ instruction. `Cargo.lock` records the commit; `cargo update` moves it.
   between Delta checkouts. Never pass `CARGO_TARGET_DIR` or `--target-dir`
   a path outside the checkout, and never create a build directory inside
   another checkout. A checkout's `target/` may be deleted at any time, so
-  nothing that must survive lives there.
+  nothing that must survive lives there. A `target` that is a link was
+  left by an older checkout. Remove the link alone, never what it points
+  to: `test -L target && unlink target`.
 - Builds keep no debugging information, so backtraces lose line numbers.
   A failing test still prints its file and line. Prefix one command with
   `CARGO_PROFILE_DEV_DEBUG=2` to restore full detail.

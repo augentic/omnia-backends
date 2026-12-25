@@ -41,6 +41,14 @@ instruction. `Cargo.lock` records the commit; `cargo update` moves it.
   all targets, then clippy of `test-programs` and `examples` (their libs,
   bins and examples, never tests) for `wasm32-wasip3`. `mise run test` is
   the full run; leave it to CI.
+- Each checkout builds into its own `target/`. Only `.env` is linked
+  between Delta checkouts. Never pass `CARGO_TARGET_DIR` or `--target-dir`
+  a path outside the checkout, and never create a build directory inside
+  another checkout. A checkout's `target/` may be deleted at any time, so
+  nothing that must survive lives there.
+- Builds keep no debugging information, so backtraces lose line numbers.
+  A failing test still prints its file and line. Prefix one command with
+  `CARGO_PROFILE_DEV_DEBUG=2` to restore full detail.
 - Never build or run the `examples` to check a change. They are demos a
   human runs by hand against a real service; nothing they do is a test.
 - A question of the form "does this work from a real guest?" is answered by
@@ -255,7 +263,6 @@ make lint # lint-host (cargo clippy --workspace --all-targets --all-features, th
 make fmt # cargo +nightly fmt --all
 make vet-regen # regenerate cargo-vet imports/exemptions/unpublished, then vet
 make cov # cargo llvm-cov nextest --workspace --all-features --summary-only
-make sweep # drop target/ artifacts untouched for a week
 ```
 
 If `make ci` cannot run, say exactly why and which checks ran instead.

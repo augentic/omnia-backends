@@ -11,7 +11,7 @@ Each secret is stored under a SHA-256 hash of its locker and name, which its tag
 
 An absent secret reads as `None`, and deleting one succeeds. Key Vault keeps a deleted secret for the vault's retention period, so setting its name again recovers it and sets the new value over it. The deleted value stays behind as a past version, which no call reads.
 
-MSRV: Rust 1.100
+MSRV: Rust 1.101
 
 ## Configuration
 

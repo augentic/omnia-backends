@@ -15,7 +15,7 @@ anything is billed: a reserved tool name, a format schema that is not a JSON
 Schema, a reasoning effort genai does not know, a worker grant with no shell
 to open.
 
-MSRV: Rust 1.100
+MSRV: Rust 1.101
 
 > **Warning — Pre-release, pre-hardening software.** `omnia-genai` is under
 > active development, and it has not yet been hardened or independently

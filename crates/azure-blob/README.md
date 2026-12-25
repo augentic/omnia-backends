@@ -40,7 +40,7 @@ never the store's `omnia-plugins`. The name `omnia-plugins` is reserved: the
 blobstore view refuses to create, open, delete, or probe it, so the store is
 the container's only writer even when guests share the storage account.
 
-MSRV: Rust 1.100
+MSRV: Rust 1.101
 
 ## Configuration
 

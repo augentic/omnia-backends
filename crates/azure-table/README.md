@@ -7,7 +7,7 @@ Azure Table Storage backend for the Omnia WASI runtime, serving `omnia:docstore`
 
 Azure Table Storage is a `NoSQL` key-value store. This crate maps the document store model onto Azure Table entities: top-level JSON fields are flattened into entity properties so that server-side `OData` `$filter` queries work, while a nested object or array is stored as a string of its JSON and read back as the value.
 
-MSRV: Rust 1.100
+MSRV: Rust 1.101
 
 ## Key Mapping
 

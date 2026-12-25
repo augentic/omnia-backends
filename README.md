@@ -9,7 +9,7 @@ Production backend implementations for the [Omnia](https://github.com/augentic/o
 >
 > Report a vulnerability [privately through GitHub](https://github.com/augentic/omnia-backends/security/advisories/new), as the [security policy](https://github.com/augentic/.github/blob/main/SECURITY.md) describes. Until `1.0`, a confirmed vulnerability is tracked as a public `security` issue and fixed on `main`, with no published advisories, CVEs, or backports.
 
-MSRV: Rust 1.100. Each release line pairs with a specific omnia line — the current 0.34.x line pairs with omnia 0.40.x (see [RELEASES.md](RELEASES.md)).
+MSRV: Rust 1.101. Each release line pairs with a specific omnia line — the current 0.34.x line pairs with omnia 0.40.x (see [RELEASES.md](RELEASES.md)).
 
 ## Crates
 

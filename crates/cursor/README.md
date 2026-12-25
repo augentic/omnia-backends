@@ -7,7 +7,7 @@ Cursor model backend for the Omnia WASI runtime, implementing the `omnia:model/c
 
 Each completion gets its own `cursor-sdk-bridge` process (a *worker*) and a fresh agent on it. The agent runs its own tool loop against the lent workspace and returns its answer through the same boundary `omnia-genai` uses. The guest only sees the answer; the model id, API key, and `sdk.v1` protocol stay inside this crate.
 
-MSRV: Rust 1.100
+MSRV: Rust 1.101
 
 > **Warning — Pre-release, pre-hardening software.** `omnia-cursor` is under active development, and it has not yet been hardened or independently audited for security. Its workers run under [`omnia-sandbox`](https://github.com/augentic/omnia-backends/tree/main/crates/sandbox), which is pre-hardening too, so do not rely on either as the only boundary around what a model runs. Expect breaking changes before `1.0`.
 >

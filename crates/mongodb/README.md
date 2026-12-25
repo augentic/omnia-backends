@@ -28,7 +28,7 @@ Maps blobstore containers to MongoDB collections using the official `mongodb` dr
   absent and its collection's listing fails, so empty or re-create those
   collections on upgrade.
 
-MSRV: Rust 1.100
+MSRV: Rust 1.101
 
 ## Configuration
 

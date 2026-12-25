@@ -5,7 +5,7 @@
 
 A host process in the model's trust domain, sandboxed. A model backend that runs a program on the host — `omnia-cursor`'s `cursor-sdk-bridge`, and the shell, `node`, `npm` and `git` the agent runs through it — spawns it through this crate, so what the process reaches is the host's decision and never the model's: a working directory, an environment built from nothing, a process group of its own, a kernel boundary around its files and syscalls, and one way out to the network. A backend that runs a program of the operator's over data a guest can write, as `omnia-git` does, holds each process to its [bounds](#a-bounded-process) instead, with no way out at all.
 
-MSRV: Rust 1.100
+MSRV: Rust 1.101
 
 > **Warning — Pre-release, pre-hardening software.** `omnia-sandbox` is under active development, and it has not yet been hardened or independently audited for security. Treat it as one layer of defence, never the only boundary around hostile code, and expect breaking changes before `1.0`. [The Linux posture](#landlock-and-seccomp-linux) names the gaps it leaves today.
 >

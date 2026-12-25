@@ -10,7 +10,7 @@ homepage = "https://augentic.io"
 keywords = ["wasi", "wasm", "backend", "runtime", "omnia"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/augentic/omnia-backends"
-rust-version = "1.100"
+rust-version = "1.101"
 version = "0.35.0"
 
 [workspace.lints.rust]
@@ -124,6 +124,7 @@ omnia-wasi-vcs = { git = "https://github.com/augentic/omnia" }
 lto = true
 opt-level = "s"
 strip = true
+trim-paths = "object"
 
 # No incremental cache or debugging information, to keep each checkout's
 # `target/` small. `CARGO_PROFILE_DEV_DEBUG=2` restores debugging information

@@ -10,7 +10,7 @@
 - It dials no collector of its own, so with no `OTEL_EXPORTER_OTLP_ENDPOINT` set nothing is exported. It dialled `http://localhost:4317`.
 - `ConnectOptions` is read and ignored, a `grpc_url` passed in code included.
 
-MSRV: Rust 1.100
+MSRV: Rust 1.101
 
 ## Migration
 

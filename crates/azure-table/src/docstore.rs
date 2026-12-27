@@ -1,9 +1,9 @@
 //! The `omnia:docstore` contract over the Table service REST API, with the
 //! codecs it is built from.
 
-pub mod document;
-pub mod filter;
-pub mod query;
+mod document;
+mod filter;
+mod query;
 
 use std::collections::HashSet;
 
@@ -18,6 +18,7 @@ use reqwest::{Method, Response, StatusCode};
 use serde_json::Value;
 use sha2::Sha256;
 
+pub use self::document::{decode_id, encode_id};
 use crate::Client;
 
 const API_VERSION: &str = "2026-02-06";
@@ -432,7 +433,7 @@ fn check_options(options: &QueryOpts) -> anyhow::Result<()> {
 
 // A declared name is a table, never a partition, so it must be a name Azure
 // takes for a table.
-pub(crate) fn declare(names: &[String]) -> anyhow::Result<HashSet<String>> {
+pub fn declare(names: &[String]) -> anyhow::Result<HashSet<String>> {
     for name in names {
         validate_table_name(name)?;
     }

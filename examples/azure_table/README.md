@@ -12,7 +12,7 @@ No manual data pre-seeding is required.
 - **Filters**: the `Eq`, `Gt`, `Gte`, and `Lte` tests across Boolean, Integer, Number, and Text values, `In`, negated conditions, two groups, and one group of two conditions
 - **Unsupported test rejection**: `Contains`, `StartsWith`, `EndsWith`, `Null`, a negated `Null`, and `ArrayContains` fail with `unsupported` (Azure Table `OData` does not support string functions or null checks, and stores an array as a JSON string)
 - **Query options**: `limit`, continuation tokens
-- **OData type annotations**: `Edm.Int64` round-trip, `Edm.Guid` and `Edm.DateTime` via serde `#[serde(rename = "Field@odata.type")]` pattern
+- **OData type annotations**: `Edm.Int64` round-trip, and a caller-supplied `Field@odata.type` key (written through `#[serde(rename = "Field@odata.type")]`) ignored on write, so its string stays a string
 - **Plain ids**: an id without a partition separator round-trips as a partition of its own (empty RowKey); table-only collection accepted with composite id
 
 ## Running with Azurite

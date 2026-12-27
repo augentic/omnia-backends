@@ -30,7 +30,7 @@ test_programs::foreach_keyvalue!();
 
 async fn connect(root: &TempDir, buckets: &[&str]) -> Result<Client> {
     Client::connect_with(ConnectOptions {
-        root: root.path().to_string_lossy().into_owned(),
+        root: root.path().to_path_buf(),
         buckets: buckets.iter().map(|&bucket| bucket.to_owned()).collect(),
     })
     .await

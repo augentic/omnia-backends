@@ -13,11 +13,10 @@ use tracing_subscriber::fmt;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-/// Demonstrates the serde pattern for explicit `@odata.type` annotations.
+/// A record carrying caller-supplied `{field}@odata.type` keys.
 ///
-/// Azure Table cannot infer `Edm.Guid`, `Edm.DateTime`, or `Edm.Binary` from
-/// raw JSON strings.  Include a sibling `{field}@odata.type` key in the
-/// serialized output so that [`omnia_azure_table::store::document::flatten`] passes it through verbatim.
+/// The backend ignores such keys on write, so `SessionId` and `ExpiresAt`
+/// are stored as `Edm.String` and read back as the same JSON strings.
 #[derive(Debug, Serialize, Deserialize)]
 struct TypedRecord {
     #[serde(rename = "Name")]
@@ -382,7 +381,7 @@ pub async fn main() {
     assert!(err.contains("not supported"), "ArrayContains should be rejected: {err}");
     pass("ArrayContains rejected");
 
-    // ── 25. Edm.Guid + Edm.DateTime via serde annotations ───────────
+    // ── 25. Caller-supplied @odata.type keys ignored ────────────────
     let typed = TypedRecord {
         name: "Frank Typed".into(),
         session_id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890".into(),
@@ -416,7 +415,7 @@ pub async fn main() {
         fb.get("SessionId@odata.type").is_none(),
         "odata annotations should be stripped on read"
     );
-    pass("Edm.Guid + Edm.DateTime via serde annotations (round-trip)");
+    pass("caller-supplied @odata.type ignored (strings round-trip)");
 
     client.delete(TABLE.into(), frank_id).await.expect("delete frank");
 

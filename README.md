@@ -9,7 +9,7 @@ Production backend implementations for the [Omnia](https://github.com/augentic/o
 >
 > Report a vulnerability [privately through GitHub](https://github.com/augentic/omnia-backends/security/advisories/new), as the [security policy](https://github.com/augentic/.github/blob/main/SECURITY.md) describes. Until `1.0`, a confirmed vulnerability is tracked as a public `security` issue and fixed on `main`, with no published advisories, CVEs, or backports.
 
-MSRV: Rust 1.101. Each release line pairs with a specific omnia line — the current 0.34.x line pairs with omnia 0.40.x (see [RELEASES.md](RELEASES.md)).
+MSRV: Rust 1.101. Each release line pairs with a specific omnia line — the 0.35.x line in development pairs with omnia 0.41.x (see [RELEASES.md](RELEASES.md)).
 
 ## Crates
 
@@ -20,6 +20,7 @@ MSRV: Rust 1.101. Each release line pairs with a specific omnia line — the cur
 | [`omnia-azure-table`](crates/azure-table)     | `wasi-docstore`                                     | Azure Table Storage            |
 | [`omnia-azure-vault`](crates/azure-vault)     | `wasi-vault`                                        | Azure Key Vault                |
 | [`omnia-cursor`](crates/cursor)               | `wasi-model`                                        | `cursor-sdk-bridge`            |
+| [`omnia-filesystem`](crates/filesystem)       | `wasi-keyvalue`, `wasi-blobstore`                   | Local filesystem               |
 | [`omnia-genai`](crates/genai)                 | `wasi-model`                                        | LLM provider APIs (OpenAI, Anthropic, Gemini, ...) |
 | [`omnia-git`](crates/git)                     | `wasi-vcs`                                          | `git`                          |
 | [`omnia-kafka`](crates/kafka)                 | `wasi-messaging`                                    | Apache Kafka                   |
@@ -32,7 +33,9 @@ MSRV: Rust 1.101. Each release line pairs with a specific omnia line — the cur
 
 ## Architecture
 
-Every backend crate implements the `omnia::Connect` trait (connection management, configured from environment variables) plus the `XxxClient` contract trait for each WASI interface it serves. `omnia-sandbox` serves no interface: it is the library a backend that runs a program on the host (`omnia-cursor`) spawns it through, so the process runs in the lent workspace, with an environment built from nothing, behind the platform's kernel boundary, and reaches the network through a vetting proxy alone. `omnia-azure-blob` additionally implements `omnia_plugin::PackageStore` (the store omnia's registry acquirer reads before any registry and writes what it fetches to; registry acquisition itself lives in omnia, as does the local `FsStore`). Backends are wired into a host runtime through the `omnia::runtime!` macro and connect at startup. See [`docs/Architecture.md`](docs/Architecture.md) for details, and the Omnia repo's [Production Backends guide](https://github.com/augentic/omnia/blob/main/docs/guides/production-backends.md) for wiring instructions and configuration.
+Every backend crate implements the `omnia::Connect` trait (connection management, configured from environment variables) plus the `XxxClient` contract trait for each WASI interface it serves. `omnia-azure-blob` additionally implements `omnia_plugin::PackageStore` (the store omnia's registry acquirer reads before any registry and writes what it fetches to; registry acquisition itself lives in omnia, as does the local `FsStore`). Backends are wired into a host runtime through the `omnia::runtime!` macro and connect at startup. See [`docs/Architecture.md`](docs/Architecture.md) for details, and the Omnia repo's [Production Backends guide](https://github.com/augentic/omnia/blob/main/docs/guides/production-backends.md) for wiring instructions and configuration.
+
+`omnia-sandbox` serves no interface. `omnia-cursor`, `omnia-genai` and `omnia-git` use it to run host programs. Cursor workers and GenAI shell commands run in sessions, in the workspace a request lends or a private directory, with a fresh environment and external network access only through a vetting proxy. By default, Git commands on guest mounts run without external network access, outside model sessions.
 
 ## Testing
 

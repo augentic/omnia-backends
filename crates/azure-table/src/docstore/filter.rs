@@ -15,20 +15,7 @@ use omnia_wasi_docstore::{Condition, Error, Filter, Test, Value};
 
 use super::document;
 
-/// Translate a [`Filter`] to an `OData` `$filter` string, `None` when it selects every entity.
-///
-/// Each group is an `or` of its conditions in parentheses, and the groups
-/// join with `and`. A negated condition is a `not`.
-///
-/// # Errors
-///
-/// - [`Error::Unsupported`] for a condition Azure Table cannot evaluate
-///   server-side, anywhere in the filter: a [`Test::Null`],
-///   [`Test::StartsWith`], [`Test::EndsWith`], [`Test::Contains`], or
-///   [`Test::ArrayContains`], a dotted field path, or a field starting with
-///   `_omnia`, which the backend reserves.
-/// - [`Error::Invalid`] for an empty group, an [`Test::In`] with no values, or
-///   any other field that is not an identifier.
+// `None` selects every entity.
 pub fn to_odata(filter: &Filter) -> anyhow::Result<Option<String>> {
     let groups = filter
         .iter()

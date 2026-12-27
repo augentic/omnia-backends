@@ -11,7 +11,7 @@ Omnia is organized into three layers; this repository is the top one:
 │  Layer 3: Backends (this repo)                                  │
 │  Concrete connections to external services                      │
 │  redis, kafka, nats, postgres, mongodb, azure-*, genai, cursor, │
-│  git                                                            │
+│  filesystem, git                                                │
 ├─────────────────────────────────────────────────────────────────┤
 │  Layer 2: WASI Interfaces (omnia: crates/wasi-*)                │
 │  Abstract service capabilities defined by WIT interfaces        │

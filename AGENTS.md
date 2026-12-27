@@ -4,7 +4,8 @@
 
 `omnia-backends` provides production backend implementations of the Omnia WASI host
 interfaces (Azure Blob/Table/Vault/Identity, Postgres, Redis, NATS, Kafka,
-MongoDB, OpenTelemetry, and the `genai`/`cursor` model backends). Each crate
+MongoDB, OpenTelemetry, the local filesystem, `git`, and the
+`genai`/`cursor` model backends). Each crate
 implements the corresponding `omnia-wasi-*` `*Client` trait against a real service.
 The two model backends run what a model does to a lent tree under
 `omnia-sandbox` — `cursor` the `cursor-sdk-bridge` process, `genai` the
@@ -223,7 +224,7 @@ Comments follow the conventions `std`, `serde`, and `tokio` converge on: docs st
 - No commented-out code.
 - Every sentence earns its place and reads once: short plain sentences, one idea each; three or more things are a bullet list, not a colon-and-dash clause; no chained em-dashes, nested parentheticals, or semicolon runs; each fact has one home across `//!`, `///`, and `//`. A comment is as long as its why takes and no longer — concise is not dense, and readable is not verbose.
 
-In this repository the register is the one `crates/cursor/src/{worker,pool,failure}.rs` is written in. Rustdoc renders crate-root items, `pub use` re-exports, and the one `pub mod` (`azure-table::store`) — including the variants of a re-exported `pub enum` and their named fields, which render and are linted however private they look; `missing_docs` under `-D warnings` is the guard, so a `///` that survives `cargo clippy` being removed was not reachable. Section dividers in a long file are `// --- Name ---`, never box-drawing characters. A test module opens with a `//` above `#[cfg(test)]` saying what the unit tier covers versus the live or e2e tier; `pub` items in a suite's `tests/support` are that suite's shared API and keep a one-line `///`, with no `# Errors` or `# Panics` sections since nothing there is linted.
+In this repository the register is the one `crates/cursor/src/{worker,pool,failure}.rs` is written in. Rustdoc renders crate-root items and `pub use` re-exports, including the variants of a re-exported `pub enum` and their named fields, which render and are linted however private they look; `missing_docs` under `-D warnings` is the guard, so a `///` that survives `cargo clippy` being removed was not reachable. Section dividers in a long file are `// --- Name ---`, never box-drawing characters. A test module opens with a `//` above `#[cfg(test)]` saying what the unit tier covers versus the live or e2e tier; `pub` items in a suite's `tests/support` are that suite's shared API and keep a one-line `///`, with no `# Errors` or `# Panics` sections since nothing there is linted.
 
 ## Git
 

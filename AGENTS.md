@@ -20,6 +20,9 @@ published, `[patch.crates-io]` points every Omnia crate at `augentic/omnia`
 with no rev, tag or branch, so it tracks `main`, by the maintainer's
 instruction. `Cargo.lock` records the commit; `cargo update` moves it.
 
+Specification: `README.md`, each crate's `README.md`, the pages under
+`docs/`, and the rustdoc of each crate's public items.
+
 ## Key commands
 
 | Task               | Command                                                                                                                |

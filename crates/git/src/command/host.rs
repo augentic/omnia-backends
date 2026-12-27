@@ -43,13 +43,13 @@ pub struct Host {
 impl Host {
     // The client's directory, created canonical, with its mirrors beneath it
     // unless the operator names a directory for them.
-    pub fn new(mirrors: Option<&str>) -> Result<Self> {
+    pub fn new(mirrors: Option<&Path>) -> Result<Self> {
         let dir = tempfile::Builder::new()
             .prefix("omnia-git-")
             .tempdir()
             .context("creating the backend's directory")?;
         let root = canonical(dir.path())?;
-        let mirrors = mirrors.map_or_else(|| root.join("mirrors"), PathBuf::from);
+        let mirrors = mirrors.map_or_else(|| root.join("mirrors"), Path::to_path_buf);
         std::fs::create_dir_all(&mirrors)
             .with_context(|| format!("creating the mirrors at {}", mirrors.display()))?;
         let env = env::vars_os().filter(|(name, _)| allowed(name)).collect();

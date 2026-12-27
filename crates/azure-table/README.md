@@ -94,9 +94,9 @@ the type from the JSON representation alone.
 | `null` | (skipped) | N/A |
 | array / object | `Edm.String` (JSON-serialized), read back as the value | No |
 
-`Edm.DateTime`, `Edm.Guid`, and `Edm.Binary` require the document to include
-explicit `@odata.type` annotations — the crate does not attempt to guess these
-from string values.
+A string is stored as `Edm.String` and reads back as the same JSON string.
+The crate ignores a `{field}@odata.type` key a document supplies, and offers
+no way to store `Edm.DateTime`, `Edm.Guid`, or `Edm.Binary`.
 
 The entity's `_omnia_json` property lists the fields stored as JSON, so a
 string the guest wrote is never mistaken for one. A field named

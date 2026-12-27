@@ -1,6 +1,6 @@
 #![doc = include_str!("../README.md")]
 
-pub mod store;
+mod docstore;
 
 use std::collections::HashSet;
 use std::fmt::Debug;
@@ -34,7 +34,7 @@ impl Connect for Client {
 
     #[tracing::instrument(skip(options))]
     async fn connect_with(options: Self::ConnectOptions) -> anyhow::Result<Self> {
-        let collections = Arc::new(store::declare(&options.collections)?);
+        let collections = Arc::new(docstore::declare(&options.collections)?);
         let base_url: Arc<str> = options.base_url().into();
         let hmac_key: Arc<[u8]> = Base64::decode_vec(&options.key)
             .context("decoding storage account key from base64")?
@@ -89,9 +89,7 @@ impl Debug for ConnectOptions {
 }
 
 impl ConnectOptions {
-    /// Resolved base URL for the table service (no trailing slash).
-    #[must_use]
-    pub fn base_url(&self) -> String {
+    fn base_url(&self) -> String {
         if self.endpoint.is_empty() {
             format!("https://{}.table.core.windows.net", self.name)
         } else {
@@ -100,4 +98,4 @@ impl ConnectOptions {
     }
 }
 
-pub use store::document::{decode_id, encode_id};
+pub use docstore::{decode_id, encode_id};

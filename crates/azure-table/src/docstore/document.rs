@@ -62,15 +62,6 @@ const fn is_forbidden_in_key(c: char) -> bool {
     matches!(c, '/' | '\\' | '#' | '?') || c.is_control()
 }
 
-/// Build the entity JSON body for `doc`, its top-level fields as typed
-/// properties.
-///
-/// # Errors
-///
-/// - [`Error::Invalid`] when the id holds a character Azure Table forbids
-///   in a key, the body is not a JSON object, or a field name starts with
-///   `_omnia`, which the backend reserves.
-/// - [`Error::Unsupported`] for an integer past the `i64` range.
 pub fn flatten(doc: &Document) -> anyhow::Result<Value> {
     let (pk, rk) = decode_id(&doc.id)?;
     let body: Value = serde_json::from_slice(&doc.data)
@@ -107,18 +98,8 @@ pub fn flatten(doc: &Document) -> anyhow::Result<Value> {
     Ok(Value::Object(entity))
 }
 
-/// Convert an entity JSON body into a [`Document`], its id as
-/// [`encode_id`] makes it.
-///
-/// - Azure's own properties and the `OData` annotations are stripped.
-/// - `Edm.Int64` and `Edm.Double` are restored from their annotations.
-/// - A nested value [`flatten`] stored as JSON reads back as the value.
-/// - A field stored under an `_omnia_` name reads back under its own.
-///
-/// # Errors
-///
-/// Returns an error when the entity is not a JSON object with a
-/// `PartitionKey` and `RowKey`.
+// Azure's own properties and the `OData` annotations are stripped, and
+// `Edm.Int64` and `Edm.Double` are restored from their annotations.
 pub fn unflatten(entity: &Value) -> anyhow::Result<Document> {
     let obj = entity.as_object().ok_or_else(|| anyhow!("entity must be a JSON object"))?;
 
@@ -154,7 +135,7 @@ pub fn unflatten(entity: &Value) -> anyhow::Result<Document> {
 
 // A body field named after one of Azure's own properties is stored as
 // `_omnia_<name>`.
-pub(crate) fn property_name(field: &str) -> Cow<'_, str> {
+pub fn property_name(field: &str) -> Cow<'_, str> {
     if SYSTEM_KEYS.contains(&field) {
         Cow::Owned(format!("{RESERVED_PREFIX}_{field}"))
     } else {
@@ -170,7 +151,7 @@ fn field_name(property: &str) -> &str {
         .unwrap_or(property)
 }
 
-pub(crate) fn is_reserved(field: &str) -> bool {
+pub fn is_reserved(field: &str) -> bool {
     field.starts_with(RESERVED_PREFIX)
 }
 

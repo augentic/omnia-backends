@@ -57,7 +57,7 @@ async fn connect_with(
 ) -> anyhow::Result<Client> {
     Client::connect_with(ConnectOptions {
         unbounded,
-        mirrors: mirrors.map(utf8),
+        mirrors: mirrors.map(Path::to_path_buf),
         ..options(binary)
     })
     .await
@@ -147,7 +147,7 @@ impl Hermetic {
     /// A [`Client`] over the wrapper, held to `timeout_secs` a call and `max_output_bytes` a stream.
     pub async fn limited(&self, timeout_secs: u64, max_output_bytes: u64) -> Client {
         Client::connect_with(ConnectOptions {
-            mirrors: Some(utf8(&self.path("mirrors"))),
+            mirrors: Some(self.path("mirrors")),
             timeout_secs,
             max_output_bytes,
             ..options(&self.binary())

@@ -185,7 +185,7 @@ pub struct ConnectOptions {
     /// removed with it. Setting it moves the mirrors alone. A deployment
     /// refuses to start when one of its mounts overlaps the mirrors.
     #[env(from = "GIT_MIRRORS")]
-    pub mirrors: Option<String>,
+    pub mirrors: Option<PathBuf>,
 
     /// How long one call may take, in seconds, before it fails `unavailable`.
     ///

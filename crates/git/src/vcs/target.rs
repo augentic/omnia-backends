@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result};
 use omnia_wasi_vcs::{Error, Place};
 
 use crate::Client;
-use crate::command::Listing;
+use crate::command::{Address, Listing};
 
 pub enum Target {
     // the exact gitdir of a repository beneath the guest's mounts
@@ -31,7 +31,7 @@ impl Target {
     pub async fn resolve(
         client: &Client, at: &Place, address: &OsStr, missing: &str, write: bool,
     ) -> Result<Self> {
-        if !is_local(&address.to_string_lossy()) {
+        if !Address::parse(&address.to_string_lossy()).is_local() {
             return Ok(Self::Network(address.to_owned()));
         }
         let not_found = || Error::NotFound(missing.to_owned());
@@ -90,19 +90,6 @@ pub fn hold_rewrites(address: &OsStr, listing: &Listing, push: bool) -> Result<(
     };
     let shown = address.to_string_lossy();
     Err(Error::Denied(format!("{shown}: the host's {rule} rewrites the address git dials")).into())
-}
-
-// git's own rule: a `file://` URL, or an address with no scheme and no
-// scp-like `host:path`, is a local path; everything else crosses a network.
-pub fn is_local(address: &str) -> bool {
-    if let Some(scheme) = address.split_once("://") {
-        return scheme.0.eq_ignore_ascii_case("file");
-    }
-    match (address.find(':'), address.find('/')) {
-        (Some(colon), Some(slash)) => colon > slash,
-        (Some(_), None) => false,
-        (None, _) => true,
-    }
 }
 
 // The path git reads a local address as: a `file://` URL percent-decoded

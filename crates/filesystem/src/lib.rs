@@ -56,7 +56,7 @@ impl Connect for Client {
     #[instrument(name = "Filesystem::connect")]
     async fn connect_with(options: Self::ConnectOptions) -> Result<Self> {
         let buckets = keyvalue::declare(options.buckets)?;
-        Self::with_buckets(Path::new(&options.root), buckets)
+        Self::with_buckets(&options.root, buckets)
     }
 }
 
@@ -66,7 +66,7 @@ impl Connect for Client {
 pub struct ConnectOptions {
     /// Root directory of the store; created when absent.
     #[env(from = "FILESYSTEM_ROOT", default = ".omnia/storage")]
-    pub root: String,
+    pub root: PathBuf,
     /// Key-value buckets a guest may open, comma-separated.
     #[env(from = "KEYVALUE_BUCKETS", default = "default", with = omnia::env::list)]
     pub buckets: Vec<String>,

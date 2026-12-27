@@ -32,7 +32,7 @@ use self::policy::Resolution;
 use self::refusal::Class;
 use self::target::Target;
 use crate::Client;
-use crate::command::{Frozen, Listing, Output, Pins, Run, without_user_info};
+use crate::command::{Address, Frozen, Listing, Output, Pins, Run, without_user_info};
 use crate::mirror::{Mirror, Staging};
 
 impl VcsClient for Client {
@@ -627,7 +627,7 @@ fn dirs(gitdir: &[u8], common: &[u8]) -> (PathBuf, PathBuf) {
 // The URL a clone records for its origin: the guest's own spelling of a URL,
 // and a plain path made absolute against the place, as git records one.
 fn origin_url(at: &Place, url: &str) -> Result<OsString> {
-    if url.contains("://") || !target::is_local(url) {
+    if url.contains("://") || !Address::parse(url).is_local() {
         return Ok(OsString::from(url));
     }
     let joined = at.path().join(url);

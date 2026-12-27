@@ -1,6 +1,6 @@
 #![doc = include_str!("../README.md")]
 
-mod key_vault;
+mod vault;
 
 use std::collections::HashSet;
 use std::fmt::{self, Debug};
@@ -31,7 +31,7 @@ impl Connect for Client {
 
     #[instrument]
     async fn connect_with(options: Self::ConnectOptions) -> Result<Self> {
-        let lockers = Arc::new(key_vault::declare(options.lockers)?);
+        let lockers = Arc::new(vault::declare(options.lockers)?);
         let credential: Arc<dyn TokenCredential> = if let Some(cred) = &options.credential {
             ClientSecretCredential::new(
                 &cred.tenant_id,

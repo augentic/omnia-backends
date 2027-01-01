@@ -242,6 +242,7 @@ An issue is written for the maintainer first and the implementer second. Read [`
 - Until 1.0, a vulnerability is a public issue labelled `security`, fixed as an ordinary bug. A private advisory is only for a finding the maintainer chooses to embargo.
 - An issue labelled `breaking`, `cross-repo` or `security`, or one spanning more than one area, is planned locally with the maintainer, never resolved by a cloud agent alone.
 - Name `Cargo.lock` in the issue's scope block if the change touches it.
+- Require independent issue approval before claiming or implementing an issue. Approval label: `approved`. Whether using `/code`, working as a `/deliver` worker or working on your own, run the [issue approval check](https://github.com/augentic/toolkit/blob/main/skills/code/SKILL.md#issue-approval) before claiming the issue and again before implementation.
 
 Before you plan an issue with the maintainer, check that its claims still hold on `main`. Where one does not, correct the body so it stays a current statement, and comment on the issue saying what changed and why.
 
